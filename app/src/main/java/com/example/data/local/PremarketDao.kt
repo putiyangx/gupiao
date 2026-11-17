@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import com.example.domain.premarket.MacroTheme
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -22,6 +23,67 @@ interface PremarketDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHoldingTag(tag: HoldingBriefingTagEntity)
+
+    @Transaction
+    suspend fun updatePrimaryIndustryAtomic(
+        symbol: String,
+        bkCode: String?,
+        industryName: String?,
+        nowMillis: Long,
+    ) {
+        val existing = getHoldingTagBySymbol(symbol)
+        val cleanBk = bkCode?.trim()?.takeIf { it.isNotBlank() }
+        val cleanName = if (cleanBk != null) industryName?.trim()?.takeIf { it.isNotBlank() } else null
+        upsertHoldingTag(
+            HoldingBriefingTagEntity(
+                symbol = symbol,
+                industryBkCode = cleanBk,
+                industryName = cleanName,
+                themesCsv = existing?.themesCsv.orEmpty(),
+                updatedAt = nowMillis
+            )
+        )
+    }
+
+    @Transaction
+    suspend fun toggleThemeAtomic(
+        symbol: String,
+        theme: MacroTheme,
+        nowMillis: Long,
+    ) {
+        val existing = getHoldingTagBySymbol(symbol)
+        val currentThemes = MacroTheme.parseCsv(existing?.themesCsv.orEmpty()).toMutableSet()
+        if (!currentThemes.add(theme)) {
+            currentThemes.remove(theme)
+        }
+        upsertHoldingTag(
+            HoldingBriefingTagEntity(
+                symbol = symbol,
+                industryBkCode = existing?.industryBkCode,
+                industryName = existing?.industryName,
+                themesCsv = MacroTheme.toCsv(currentThemes),
+                updatedAt = nowMillis
+            )
+        )
+    }
+
+    @Transaction
+    suspend fun setThemesAtomic(
+        symbol: String,
+        themes: Set<MacroTheme>,
+        nowMillis: Long,
+    ) {
+        val existing = getHoldingTagBySymbol(symbol)
+        upsertHoldingTag(
+            HoldingBriefingTagEntity(
+                symbol = symbol,
+                industryBkCode = existing?.industryBkCode,
+                industryName = existing?.industryName,
+                themesCsv = MacroTheme.toCsv(themes),
+                updatedAt = nowMillis
+            )
+        )
+    }
 
     // Eastmoney Industry Catalog Cache
     @Query("SELECT * FROM cached_industry_catalog ORDER BY name ASC")
@@ -122,5 +184,26 @@ interface PremarketDao {
             }
         )
         return freshKeys
+    }
+
+    @Query("DELETE FROM briefing_notification_receipts WHERE beijingDate = :beijingDate AND sentAtMillis = :claimTimestampMillis")
+    suspend fun deleteReceiptForClaim(beijingDate: String, claimTimestampMillis: Long)
+
+    @Query("DELETE FROM notified_briefing_events WHERE dedupeKey IN (:claimedKeys) AND notifiedAtMillis = :claimTimestampMillis")
+    suspend fun deleteNotifiedEventsForClaim(claimedKeys: List<String>, claimTimestampMillis: Long)
+
+    @Transaction
+    suspend fun rollbackFailedNotificationClaim(
+        beijingDate: String,
+        claimedKeys: List<String>,
+        claimTimestampMillis: Long,
+    ) {
+        deleteReceiptForClaim(beijingDate = beijingDate, claimTimestampMillis = claimTimestampMillis)
+        if (claimedKeys.isNotEmpty()) {
+            deleteNotifiedEventsForClaim(
+                claimedKeys = claimedKeys,
+                claimTimestampMillis = claimTimestampMillis
+            )
+        }
     }
 }

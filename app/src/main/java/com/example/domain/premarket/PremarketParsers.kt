@@ -94,8 +94,11 @@ object PremarketParsers {
         return list
     }
 
-    fun parseTreasuryYieldXml(xmlText: String): List<TreasuryYieldPoint> {
-        val doc = parseSecureXmlDocument(xmlText)
+    fun parseTreasuryYieldXml(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): List<TreasuryYieldPoint> {
+        val doc = parseSecureXmlDocument(xmlText, factoryProvider)
         val entries = doc.getElementsByTagNameNS("*", "entry").let { nsList ->
             if (nsList.length > 0) nsList else doc.getElementsByTagName("entry")
         }
@@ -119,8 +122,11 @@ object PremarketParsers {
         return points.sortedBy { it.date }
     }
 
-    fun parseNvidiaNewsroomRss(xmlText: String): List<ParsedBriefingEvent> {
-        val items = parseRssOrAtomItems(xmlText)
+    fun parseNvidiaNewsroomRss(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): List<ParsedBriefingEvent> {
+        val items = parseRssOrAtomItems(xmlText, factoryProvider)
         val results = mutableListOf<ParsedBriefingEvent>()
         for (item in items) {
             val haystack = "${item.title} ${item.description}".lowercase(Locale.US)
@@ -189,8 +195,11 @@ object PremarketParsers {
         return list
     }
 
-    fun parseFedMonetaryRss(xmlText: String): List<ParsedBriefingEvent> {
-        val items = parseRssOrAtomItems(xmlText)
+    fun parseFedMonetaryRss(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): List<ParsedBriefingEvent> {
+        val items = parseRssOrAtomItems(xmlText, factoryProvider)
         val results = mutableListOf<ParsedBriefingEvent>()
         for (item in items) {
             val haystack = "${item.title} ${item.description}".lowercase(Locale.US)
@@ -218,8 +227,11 @@ object PremarketParsers {
         return results
     }
 
-    fun parseEiaTodayInEnergyRss(xmlText: String): List<ParsedBriefingEvent> {
-        val items = parseRssOrAtomItems(xmlText)
+    fun parseEiaTodayInEnergyRss(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): List<ParsedBriefingEvent> {
+        val items = parseRssOrAtomItems(xmlText, factoryProvider)
         val results = mutableListOf<ParsedBriefingEvent>()
         for (item in items) {
             val haystack = "${item.title} ${item.description}".lowercase(Locale.US)
@@ -305,8 +317,11 @@ object PremarketParsers {
         val publishedDisplay: String,
     )
 
-    private fun parseRssOrAtomItems(xmlText: String): List<RawFeedItem> {
-        val doc = parseSecureXmlDocument(xmlText)
+    private fun parseRssOrAtomItems(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): List<RawFeedItem> {
+        val doc = parseSecureXmlDocument(xmlText, factoryProvider)
         val rssItems = doc.getElementsByTagName("item")
         val list = mutableListOf<RawFeedItem>()
         if (rssItems.length > 0) {
@@ -355,7 +370,10 @@ object PremarketParsers {
         return list
     }
 
-    private fun parseSecureXmlDocument(xmlText: String): Document {
+    private fun parseSecureXmlDocument(
+        xmlText: String,
+        factoryProvider: () -> DocumentBuilderFactory = { DocumentBuilderFactory.newInstance() },
+    ): Document {
         val trimmed = xmlText.trim()
         if (trimmed.isBlank()) {
             throw IllegalArgumentException("XML 响应为空")
@@ -365,10 +383,10 @@ object PremarketParsers {
             throw SecurityException("拒绝包含 DOCTYPE 或外部实体的 XML")
         }
 
-        val factory = DocumentBuilderFactory.newInstance().apply {
+        val factory = factoryProvider().apply {
             isNamespaceAware = true
-            isXIncludeAware = false
-            isExpandEntityReferences = false
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
             runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }

@@ -27,11 +27,14 @@ import com.example.domain.premarket.PremarketParsers
 import com.example.domain.premarket.SourceStatusSnapshot
 import com.example.domain.premarket.TreasuryYieldObservation
 import com.example.domain.premarket.TreasuryYieldPoint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -48,6 +51,7 @@ sealed interface BriefingNotificationResult {
     ) : BriefingNotificationResult
 
     data object PermissionDenied : BriefingNotificationResult
+    data object DeliveryFailed : BriefingNotificationResult
     data object NoEligibleEvents : BriefingNotificationResult
     data object AlreadySentToday : BriefingNotificationResult
     data object Disabled : BriefingNotificationResult
@@ -78,17 +82,11 @@ class PremarketBriefingRepository(
         nowMillis: Long = System.currentTimeMillis(),
     ) {
         val cleanSym = AShareMarket.toSymbol(symbol)
-        val existing = premarketDao.getHoldingTagBySymbol(cleanSym)
-        val cleanBk = bkCode?.trim()?.takeIf { it.isNotBlank() }
-        val cleanName = if (cleanBk != null) industryName?.trim()?.takeIf { it.isNotBlank() } else null
-        premarketDao.upsertHoldingTag(
-            HoldingBriefingTagEntity(
-                symbol = cleanSym,
-                industryBkCode = cleanBk,
-                industryName = cleanName,
-                themesCsv = existing?.themesCsv.orEmpty(),
-                updatedAt = nowMillis
-            )
+        premarketDao.updatePrimaryIndustryAtomic(
+            symbol = cleanSym,
+            bkCode = bkCode,
+            industryName = industryName,
+            nowMillis = nowMillis
         )
     }
 
@@ -98,19 +96,10 @@ class PremarketBriefingRepository(
         nowMillis: Long = System.currentTimeMillis(),
     ) {
         val cleanSym = AShareMarket.toSymbol(symbol)
-        val existing = premarketDao.getHoldingTagBySymbol(cleanSym)
-        val currentThemes = MacroTheme.parseCsv(existing?.themesCsv.orEmpty()).toMutableSet()
-        if (!currentThemes.add(theme)) {
-            currentThemes.remove(theme)
-        }
-        premarketDao.upsertHoldingTag(
-            HoldingBriefingTagEntity(
-                symbol = cleanSym,
-                industryBkCode = existing?.industryBkCode,
-                industryName = existing?.industryName,
-                themesCsv = MacroTheme.toCsv(currentThemes),
-                updatedAt = nowMillis
-            )
+        premarketDao.toggleThemeAtomic(
+            symbol = cleanSym,
+            theme = theme,
+            nowMillis = nowMillis
         )
     }
 
@@ -120,17 +109,18 @@ class PremarketBriefingRepository(
         nowMillis: Long = System.currentTimeMillis(),
     ) {
         val cleanSym = AShareMarket.toSymbol(symbol)
-        val existing = premarketDao.getHoldingTagBySymbol(cleanSym)
-        premarketDao.upsertHoldingTag(
-            HoldingBriefingTagEntity(
-                symbol = cleanSym,
-                industryBkCode = existing?.industryBkCode,
-                industryName = existing?.industryName,
-                themesCsv = MacroTheme.toCsv(themes),
-                updatedAt = nowMillis
-            )
+        premarketDao.setThemesAtomic(
+            symbol = cleanSym,
+            themes = themes,
+            nowMillis = nowMillis
         )
     }
+
+    suspend fun getCurrentHoldingsConfig(): List<HoldingBriefingConfig> =
+        buildDeduplicatedHoldings(
+            stockDao.getHoldingsOnce(),
+            premarketDao.getHoldingTagsOnce()
+        )
 
     suspend fun addManualEvent(
         title: String,
@@ -406,57 +396,24 @@ class PremarketBriefingRepository(
                             )
                         )
                         recordSourceSuccess(srcKey, id.displayName, nowMillis)
+                        eval
                     } else {
-                        recordSourceFailure(
-                            sourceKey = srcKey,
-                            displayName = id.displayName,
-                            errorMsg = eval.statusDetail ?: "无有效已完成交易日",
-                            usedCachedFallback = false,
+                        fallbackOverseasFromCache(
+                            id = id,
+                            srcKey = srcKey,
+                            errMsg = eval.statusDetail ?: "无有效已完成交易日",
+                            cached = existingSnapshots[snapKey],
                             nowMillis = nowMillis
                         )
                     }
-                    eval
                 }.getOrElse { err ->
-                    val errMsg = err.localizedMessage ?: "拉取失败"
-                    val cached = existingSnapshots[snapKey]
-                    if (cached != null) {
-                        val cachedBars = deserializeBars(cached.payloadJson)
-                        val fallbackEval = PremarketCutoffAndAlignment.evaluateOverseasTwoDayChange(
-                            seriesId = id,
-                            rawBars = cachedBars,
-                            sourceLabel = cached.sourceLabel,
-                            nowMillis = nowMillis
-                        )
-                        recordSourceFailure(srcKey, id.displayName, errMsg, usedCachedFallback = true, nowMillis = nowMillis)
-                        if (fallbackEval.latestClose != null) {
-                            fallbackEval.copy(
-                                freshnessStatus = DataFreshnessStatus.CACHE_FALLBACK,
-                                isFromCache = true,
-                                statusDetail = "上游失败($errMsg)，显示旧缓存（原观察日 ${fallbackEval.observationDate ?: cached.observationDate}）"
-                            )
-                        } else {
-                            fallbackEval.copy(
-                                freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
-                                statusDetail = "未获取（$errMsg），且缓存无可用日期"
-                            )
-                        }
-                    } else {
-                        recordSourceFailure(srcKey, id.displayName, errMsg, usedCachedFallback = false, nowMillis = nowMillis)
-                        OverseasQuoteObservation(
-                            seriesKey = id.key,
-                            displayName = id.displayName,
-                            marketLabel = id.marketLabel,
-                            sourceLabel = "东方财富",
-                            observationDate = null,
-                            prevObservationDate = null,
-                            latestClose = null,
-                            prevClose = null,
-                            changePct = null,
-                            freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
-                            statusDetail = "未获取：$errMsg",
-                            isFromCache = false
-                        )
-                    }
+                    fallbackOverseasFromCache(
+                        id = id,
+                        srcKey = srcKey,
+                        errMsg = err.localizedMessage ?: "拉取失败",
+                        cached = existingSnapshots[snapKey],
+                        nowMillis = nowMillis
+                    )
                 }
             }
         }
@@ -500,52 +457,24 @@ class PremarketBriefingRepository(
                         )
                     )
                     recordSourceSuccess(srcKey, dispName, nowMillis)
+                    eval
                 } else {
-                    recordSourceFailure(
-                        sourceKey = srcKey,
-                        displayName = dispName,
-                        errorMsg = eval.statusDetail ?: "有效收益率不足 2 日",
-                        usedCachedFallback = false,
+                    fallbackTreasuryFromCache(
+                        srcKey = srcKey,
+                        dispName = dispName,
+                        errMsg = eval.statusDetail ?: "有效收益率不足 2 日",
+                        cached = existingSnapshots[KEY_TREASURY_US10Y],
                         nowMillis = nowMillis
                     )
                 }
-                eval
             }.getOrElse { err ->
-                val errMsg = err.localizedMessage ?: "财政部接口失败"
-                val cached = existingSnapshots[KEY_TREASURY_US10Y]
-                if (cached != null) {
-                    val pts = deserializeTreasuryPoints(cached.payloadJson)
-                    val eval = PremarketCutoffAndAlignment.evaluateTreasuryYieldChange(
-                        observations = pts,
-                        sourceLabel = cached.sourceLabel,
-                        nowMillis = nowMillis
-                    )
-                    recordSourceFailure(srcKey, dispName, errMsg, usedCachedFallback = true, nowMillis = nowMillis)
-                    if (eval.latestYieldPct != null) {
-                        eval.copy(
-                            freshnessStatus = DataFreshnessStatus.CACHE_FALLBACK,
-                            isFromCache = true,
-                            statusDetail = "上游失败($errMsg)，显示旧缓存（原观察日 ${eval.observationDate ?: cached.observationDate}）"
-                        )
-                    } else {
-                        eval.copy(
-                            freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
-                            statusDetail = "未获取（$errMsg）"
-                        )
-                    }
-                } else {
-                    recordSourceFailure(srcKey, dispName, errMsg, usedCachedFallback = false, nowMillis = nowMillis)
-                    TreasuryYieldObservation(
-                        observationDate = null,
-                        prevObservationDate = null,
-                        latestYieldPct = null,
-                        prevYieldPct = null,
-                        changeBps = null,
-                        freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
-                        statusDetail = "未获取：$errMsg",
-                        isFromCache = false
-                    )
-                }
+                fallbackTreasuryFromCache(
+                    srcKey = srcKey,
+                    dispName = dispName,
+                    errMsg = err.localizedMessage ?: "财政部接口失败",
+                    cached = existingSnapshots[KEY_TREASURY_US10Y],
+                    nowMillis = nowMillis
+                )
             }
         }
 
@@ -587,16 +516,37 @@ class PremarketBriefingRepository(
         val stockResults = stockDeferredMap.mapValues { it.value.await() }
         val industryResults = industryDeferredMap.mapValues { it.value.await() }
 
-        val comparisons = holdings.map { config ->
+        val overseasList = OverseasSeriesId.entries.map { overseasDeferredMap.getValue(it).await() }
+        val treasuryObs = treasuryDeferred.await()
+        val freshOfficialEvents = freshOfficialDeferreds.awaitAll().flatten()
+            .distinctBy { it.dedupeKey }
+
+        // Re-read current holdings and tags AFTER slow network operations so mid-refresh edits are reflected
+        val latestHoldings = buildDeduplicatedHoldings(
+            stockDao.getHoldingsOnce(),
+            premarketDao.getHoldingTagsOnce()
+        )
+        val latestSnapshots = premarketDao.getAllSeriesSnapshotsOnce().associateBy { it.seriesKey }
+
+        val comparisons = latestHoldings.map { config ->
             val stockRes = stockResults[config.symbol]
+            val stockBars = stockRes?.bars
+                ?: latestSnapshots[stockSeriesKey(config.symbol)]?.let { deserializeBars(it.payloadJson) }.orEmpty()
             val stockCompleted = PremarketCutoffAndAlignment.filterCompletedAShareBars(
-                stockRes?.bars.orEmpty(),
+                stockBars,
                 nowMillis
             )
-            val hasInd = !config.industryBkCode.isNullOrBlank()
-            val indRes = if (hasInd) industryResults[config.industryBkCode] else null
+            val targetBk = config.industryBkCode?.takeIf { it.isNotBlank() }
+            val hasInd = targetBk != null
+            val indRes = if (hasInd) industryResults[targetBk] else null
+            val indBars = if (!hasInd) {
+                emptyList()
+            } else {
+                indRes?.bars
+                    ?: latestSnapshots[industrySeriesKey(targetBk!!)]?.let { deserializeBars(it.payloadJson) }.orEmpty()
+            }
             val indCompleted = PremarketCutoffAndAlignment.filterCompletedAShareBars(
-                indRes?.bars.orEmpty(),
+                indBars,
                 nowMillis
             )
 
@@ -628,16 +578,11 @@ class PremarketBriefingRepository(
             HoldingComparisonItem(config = config, comparison = annotatedAligned)
         }
 
-        val overseasList = OverseasSeriesId.entries.map { overseasDeferredMap.getValue(it).await() }
-        val treasuryObs = treasuryDeferred.await()
-        val freshOfficialEvents = freshOfficialDeferreds.awaitAll().flatten()
-            .distinctBy { it.dedupeKey }
-
         val allPersistedEvents = premarketDao.getBriefingEventsOnce().map { it.toDomain() }
         val allStatuses = premarketDao.getAllSourceStatusesOnce().map { it.toSnapshot() }
 
         val snapshot = assembleSnapshot(
-            holdings = holdings,
+            holdings = latestHoldings,
             comparisons = comparisons,
             benchCompleted = benchCompleted,
             overseasList = overseasList,
@@ -657,7 +602,7 @@ class PremarketBriefingRepository(
         holdings: List<HoldingBriefingConfig>,
         hasPermission: Boolean,
         nowMillis: Long = System.currentTimeMillis(),
-        postNotification: (title: String, message: String) -> Unit,
+        postNotification: (title: String, message: String) -> Boolean,
     ): BriefingNotificationResult {
         val eligible = freshOfficialEvents.asSequence()
             .filter { !it.isManual }
@@ -696,7 +641,32 @@ class PremarketBriefingRepository(
             return BriefingNotificationResult.AlreadySentToday
         }
 
-        postNotification("A股盘前风险简报 · $beijingDate", summaryText)
+        val delivered = try {
+            postNotification("A股盘前风险简报 · $beijingDate", summaryText)
+        } catch (ce: CancellationException) {
+            withContext(NonCancellable) {
+                premarketDao.rollbackFailedNotificationClaim(
+                    beijingDate = beijingDate,
+                    claimedKeys = claimedKeys,
+                    claimTimestampMillis = nowMillis
+                )
+            }
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (!delivered) {
+            withContext(NonCancellable) {
+                premarketDao.rollbackFailedNotificationClaim(
+                    beijingDate = beijingDate,
+                    claimedKeys = claimedKeys,
+                    claimTimestampMillis = nowMillis
+                )
+            }
+            return BriefingNotificationResult.DeliveryFailed
+        }
+
         return BriefingNotificationResult.Sent(
             beijingDate = beijingDate,
             eventKeys = claimedKeys,
@@ -714,7 +684,7 @@ class PremarketBriefingRepository(
         notifyEnabled: Boolean,
         hasPermission: Boolean,
         nowMillis: Long = System.currentTimeMillis(),
-        postNotification: (title: String, message: String) -> Unit,
+        postNotification: (title: String, message: String) -> Boolean,
     ): BriefingNotificationResult {
         if (!notifyEnabled) return BriefingNotificationResult.Disabled
         if (!PremarketCutoffAndAlignment.isBeijingBriefingWindow(nowMillis)) {
@@ -726,6 +696,131 @@ class PremarketBriefingRepository(
             hasPermission = hasPermission,
             nowMillis = nowMillis,
             postNotification = postNotification
+        )
+    }
+
+    private suspend fun fallbackOverseasFromCache(
+        id: OverseasSeriesId,
+        srcKey: String,
+        errMsg: String,
+        cached: CachedSeriesSnapshotEntity?,
+        nowMillis: Long,
+    ): OverseasQuoteObservation {
+        if (cached != null) {
+            val cachedBars = deserializeBars(cached.payloadJson)
+            val fallbackEval = PremarketCutoffAndAlignment.evaluateOverseasTwoDayChange(
+                seriesId = id,
+                rawBars = cachedBars,
+                sourceLabel = cached.sourceLabel,
+                nowMillis = nowMillis
+            )
+            if (fallbackEval.freshnessStatus != DataFreshnessStatus.UNAVAILABLE && fallbackEval.latestClose != null) {
+                recordSourceFailure(
+                    sourceKey = srcKey,
+                    displayName = id.displayName,
+                    errorMsg = errMsg,
+                    usedCachedFallback = true,
+                    nowMillis = nowMillis
+                )
+                return fallbackEval.copy(
+                    freshnessStatus = DataFreshnessStatus.CACHE_FALLBACK,
+                    isFromCache = true,
+                    statusDetail = "上游异常($errMsg)，显示旧缓存（原观察日 ${fallbackEval.observationDate ?: cached.observationDate}）"
+                )
+            }
+            recordSourceFailure(
+                sourceKey = srcKey,
+                displayName = id.displayName,
+                errorMsg = errMsg,
+                usedCachedFallback = false,
+                nowMillis = nowMillis
+            )
+            return fallbackEval.copy(
+                freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
+                statusDetail = "未获取（$errMsg），且缓存无可用日期",
+                isFromCache = false
+            )
+        }
+        recordSourceFailure(
+            sourceKey = srcKey,
+            displayName = id.displayName,
+            errorMsg = errMsg,
+            usedCachedFallback = false,
+            nowMillis = nowMillis
+        )
+        return OverseasQuoteObservation(
+            seriesKey = id.key,
+            displayName = id.displayName,
+            marketLabel = id.marketLabel,
+            sourceLabel = "东方财富",
+            observationDate = null,
+            prevObservationDate = null,
+            latestClose = null,
+            prevClose = null,
+            changePct = null,
+            freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
+            statusDetail = "未获取：$errMsg",
+            isFromCache = false
+        )
+    }
+
+    private suspend fun fallbackTreasuryFromCache(
+        srcKey: String,
+        dispName: String,
+        errMsg: String,
+        cached: CachedSeriesSnapshotEntity?,
+        nowMillis: Long,
+    ): TreasuryYieldObservation {
+        if (cached != null) {
+            val pts = deserializeTreasuryPoints(cached.payloadJson)
+            val fallbackEval = PremarketCutoffAndAlignment.evaluateTreasuryYieldChange(
+                observations = pts,
+                sourceLabel = cached.sourceLabel,
+                nowMillis = nowMillis
+            )
+            if (fallbackEval.freshnessStatus != DataFreshnessStatus.UNAVAILABLE && fallbackEval.latestYieldPct != null) {
+                recordSourceFailure(
+                    sourceKey = srcKey,
+                    displayName = dispName,
+                    errorMsg = errMsg,
+                    usedCachedFallback = true,
+                    nowMillis = nowMillis
+                )
+                return fallbackEval.copy(
+                    freshnessStatus = DataFreshnessStatus.CACHE_FALLBACK,
+                    isFromCache = true,
+                    statusDetail = "上游异常($errMsg)，显示旧缓存（原观察日 ${fallbackEval.observationDate ?: cached.observationDate}）"
+                )
+            }
+            recordSourceFailure(
+                sourceKey = srcKey,
+                displayName = dispName,
+                errorMsg = errMsg,
+                usedCachedFallback = false,
+                nowMillis = nowMillis
+            )
+            return fallbackEval.copy(
+                freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
+                statusDetail = "未获取（$errMsg）",
+                isFromCache = false
+            )
+        }
+        recordSourceFailure(
+            sourceKey = srcKey,
+            displayName = dispName,
+            errorMsg = errMsg,
+            usedCachedFallback = false,
+            nowMillis = nowMillis
+        )
+        return TreasuryYieldObservation(
+            observationDate = null,
+            prevObservationDate = null,
+            latestYieldPct = null,
+            prevYieldPct = null,
+            changeBps = null,
+            freshnessStatus = DataFreshnessStatus.UNAVAILABLE,
+            statusDetail = "未获取：$errMsg",
+            isFromCache = false
         )
     }
 

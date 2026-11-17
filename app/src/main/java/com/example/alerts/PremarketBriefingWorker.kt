@@ -42,13 +42,13 @@ class PremarketBriefingWorker(
             forceCatalogRefresh = false,
             nowMillis = nowMillis
         )
-        val holdings = refreshResult.snapshot.holdingComparisons.map { it.config }
+        val latestHoldings = repository.getCurrentHoldingsConfig()
 
         repository.maybeNotifyInBriefingWindow(
             freshOfficialEvents = refreshResult.freshOfficialEvents,
-            holdings = holdings,
+            holdings = latestHoldings,
             notifyEnabled = prefs.premarketBriefingNotifyEnabled,
-            hasPermission = NotificationHelper.hasNotificationPermission(applicationContext),
+            hasPermission = NotificationHelper.canPostPremarketBriefing(applicationContext),
             nowMillis = nowMillis
         ) { title, message ->
             NotificationHelper.postPremarketBriefing(applicationContext, title, message)

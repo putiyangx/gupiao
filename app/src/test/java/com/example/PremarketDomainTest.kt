@@ -161,6 +161,114 @@ class PremarketDomainTest {
     }
 
     @Test
+    fun xmlParsersSupportAndroidFactoryThrowingOnSetXIncludeAwareFalse_andStillRejectDoctype() {
+        val androidLikeFactoryProvider: () -> javax.xml.parsers.DocumentBuilderFactory = {
+            val delegate = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            object : javax.xml.parsers.DocumentBuilderFactory() {
+                override fun newDocumentBuilder(): javax.xml.parsers.DocumentBuilder =
+                    delegate.newDocumentBuilder()
+
+                override fun setAttribute(name: String?, value: Any?) {
+                    delegate.setAttribute(name, value)
+                }
+
+                override fun getAttribute(name: String?): Any = delegate.getAttribute(name)
+
+                override fun setFeature(name: String?, value: Boolean) {
+                    delegate.setFeature(name, value)
+                }
+
+                override fun getFeature(name: String?): Boolean = delegate.getFeature(name)
+
+                override fun setNamespaceAware(awareness: Boolean) {
+                    delegate.isNamespaceAware = awareness
+                }
+
+                override fun isNamespaceAware(): Boolean = delegate.isNamespaceAware
+
+                override fun setXIncludeAware(state: Boolean) {
+                    throw UnsupportedOperationException(
+                        "This parser does not support specification \"null\" version \"null\""
+                    )
+                }
+
+                override fun isXIncludeAware(): Boolean = false
+
+                override fun setExpandEntityReferences(expandEntityRef: Boolean) {
+                    throw UnsupportedOperationException("not supported")
+                }
+
+                override fun isExpandEntityReferences(): Boolean = false
+            }
+        }
+
+        val treasuryXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom"
+                  xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"
+                  xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
+              <entry>
+                <content type="application/xml">
+                  <m:properties>
+                    <d:NEW_DATE m:type="Edm.DateTime">2026-11-16T00:00:00</d:NEW_DATE>
+                    <d:BC_10YEAR m:type="Edm.Double">4.25</d:BC_10YEAR>
+                  </m:properties>
+                </content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val pts = PremarketParsers.parseTreasuryYieldXml(treasuryXml, androidLikeFactoryProvider)
+        assertEquals(1, pts.size)
+        assertEquals(4.25, pts[0].yieldPct, 0.0001)
+
+        val nvidiaRss = """
+            <rss version="2.0"><channel><item>
+              <guid>nv-xinc</guid>
+              <title>NVIDIA Appoints New Chief Operating Officer</title>
+              <link>https://nvidianews.nvidia.com/news/coo</link>
+              <pubDate>Mon, 16 Nov 2026 14:00:00 GMT</pubDate>
+            </item></channel></rss>
+        """.trimIndent()
+        val nv = PremarketParsers.parseNvidiaNewsroomRss(nvidiaRss, androidLikeFactoryProvider)
+        assertEquals(1, nv.size)
+
+        val fedRss = """
+            <rss version="2.0"><channel><item>
+              <guid>fed-xinc</guid>
+              <title>Federal Reserve issues FOMC statement</title>
+              <link>https://www.federalreserve.gov/newsevents/pressreleases/monetary20261116a.htm</link>
+              <pubDate>Mon, 16 Nov 2026 19:00:00 GMT</pubDate>
+            </item></channel></rss>
+        """.trimIndent()
+        val fed = PremarketParsers.parseFedMonetaryRss(fedRss, androidLikeFactoryProvider)
+        assertEquals(1, fed.size)
+
+        val eiaRss = """
+            <rss version="2.0"><channel><item>
+              <guid>eia-xinc</guid>
+              <title>Brent crude oil supply and Strait of Hormuz flows</title>
+              <link>https://www.eia.gov/todayinenergy/detail.php?id=99111</link>
+              <pubDate>Mon, 16 Nov 2026 13:00:00 GMT</pubDate>
+            </item></channel></rss>
+        """.trimIndent()
+        val eia = PremarketParsers.parseEiaTodayInEnergyRss(eiaRss, androidLikeFactoryProvider)
+        assertEquals(1, eia.size)
+
+        val maliciousXml = """
+            <?xml version="1.0"?>
+            <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+            <rss><channel><item><title>NVIDIA Appoints &xxe;</title></item></channel></rss>
+        """.trimIndent()
+        var rejected = false
+        try {
+            PremarketParsers.parseNvidiaNewsroomRss(maliciousXml, androidLikeFactoryProvider)
+        } catch (_: SecurityException) {
+            rejected = true
+        }
+        assertTrue("DOCTYPE/ENTITY XML must still throw SecurityException", rejected)
+    }
+
+    @Test
     fun parseEventFeedsFixtures_applyStrictSourceRulesAndFilters() {
         val nvidiaRss = """
             <rss version="2.0">

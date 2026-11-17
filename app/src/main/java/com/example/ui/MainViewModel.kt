@@ -247,6 +247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var detailLoadJob: Job? = null
     private var replayLoadJob: Job? = null
     private var premarketRefreshJob: Job? = null
+    private var premarketRefreshSeq: Long = 0L
+    private var premarketMutationSeq: Long = 0L
     private var hasInitializedPremarketSession = false
     private var replayRequestSeq: Long = 0L
     private val indicatorCache = mutableMapOf<String, TechnicalIndicators>()
@@ -461,6 +463,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+            premarketMutationSeq++
             refreshMarketQuotes()
             refreshAggregatedNews()
             syncPremarketCachedSnapshotIfLoaded()
@@ -470,6 +473,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteHolding(id: Long) {
         viewModelScope.launch {
             portfolioRepo.deleteHolding(id)
+            premarketMutationSeq++
             syncPremarketCachedSnapshotIfLoaded()
         }
     }
@@ -808,6 +812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPremarketBriefing(forceCatalogRefresh: Boolean = false) {
         premarketRefreshJob?.cancel()
+        val reqSeq = ++premarketRefreshSeq
         premarketRefreshJob = viewModelScope.launch {
             val hasSnapshot = _premarketState.value.snapshot != null
             _premarketState.update {
@@ -820,37 +825,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 premarketRepo.refreshBriefing(forceCatalogRefresh = forceCatalogRefresh)
             }.onSuccess { result ->
-                val notifyEnabled = preferences.value.premarketBriefingNotifyEnabled
-                val hasPerm = NotificationHelper.hasNotificationPermission(getApplication())
-                val holdings = result.snapshot.holdingComparisons.map { it.config }
-                val notifyOutcome = runCatching {
-                    premarketRepo.maybeNotifyInBriefingWindow(
-                        freshOfficialEvents = result.freshOfficialEvents,
-                        holdings = holdings,
-                        notifyEnabled = notifyEnabled,
-                        hasPermission = hasPerm
-                    ) { title, message ->
-                        NotificationHelper.postPremarketBriefing(getApplication(), title, message)
-                    }
-                }.getOrNull()
-
-                val hint = when (notifyOutcome) {
-                    is BriefingNotificationResult.Sent -> "已发送今日盘前简报通知（${notifyOutcome.beijingDate}）"
-                    BriefingNotificationResult.PermissionDenied -> "检测到匹配官方新事件，但系统通知权限未开启"
-                    else -> _premarketState.value.lastNotificationHint
-                }
-
+                if (reqSeq != premarketRefreshSeq) return@launch
                 _premarketState.update {
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
                         errorMessage = null,
-                        snapshot = result.snapshot,
-                        lastNotificationHint = hint
+                        snapshot = result.snapshot
                     )
                 }
+
+                val notifyEnabled = preferences.value.premarketBriefingNotifyEnabled
+                val canPost = NotificationHelper.canPostPremarketBriefing(getApplication())
+                val latestHoldings = premarketRepo.getCurrentHoldingsConfig()
+                val notifyOutcome = runCatching {
+                    premarketRepo.maybeNotifyInBriefingWindow(
+                        freshOfficialEvents = result.freshOfficialEvents,
+                        holdings = latestHoldings,
+                        notifyEnabled = notifyEnabled,
+                        hasPermission = canPost
+                    ) { title, message ->
+                        NotificationHelper.postPremarketBriefing(getApplication(), title, message)
+                    }
+                }.getOrNull()
+
+                if (reqSeq != premarketRefreshSeq) return@launch
+                val hint = when (notifyOutcome) {
+                    is BriefingNotificationResult.Sent -> "已发送今日盘前简报通知（${notifyOutcome.beijingDate}）"
+                    BriefingNotificationResult.PermissionDenied -> "检测到匹配官方新事件，但系统通知或盘前简报渠道未开启"
+                    BriefingNotificationResult.DeliveryFailed -> "检测到匹配官方新事件，但通知发送失败（已保留今日通知配额）"
+                    else -> _premarketState.value.lastNotificationHint
+                }
+                _premarketState.update { it.copy(lastNotificationHint = hint) }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
+                if (reqSeq != premarketRefreshSeq) return@launch
                 _premarketState.update {
                     it.copy(
                         isLoading = false,
@@ -864,6 +873,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHoldingPremarketIndustry(symbol: String, bkCode: String?, industryName: String?) {
         viewModelScope.launch {
+            premarketMutationSeq++
             premarketRepo.setHoldingPrimaryIndustry(symbol, bkCode, industryName)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {
@@ -877,6 +887,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHoldingPremarketTheme(symbol: String, theme: MacroTheme) {
         viewModelScope.launch {
+            premarketMutationSeq++
             premarketRepo.toggleHoldingTheme(symbol, theme)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {
@@ -903,6 +914,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 httpsUrl = httpsUrl,
                 themes = themes
             ).onSuccess {
+                premarketMutationSeq++
                 val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
                 _premarketState.update {
                     it.copy(
@@ -922,6 +934,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteManualBriefingEvent(dedupeKey: String) {
         viewModelScope.launch {
+            premarketMutationSeq++
             premarketRepo.deleteManualEvent(dedupeKey)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {

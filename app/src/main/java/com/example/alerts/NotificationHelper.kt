@@ -92,13 +92,26 @@ object NotificationHelper {
         }
     }
 
+    fun canPostPremarketBriefing(context: Context): Boolean {
+        ensureChannels(context)
+        if (!hasNotificationPermission(context)) return false
+        val compatManager = NotificationManagerCompat.from(context)
+        if (!compatManager.areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            val channel = systemManager.getNotificationChannel(CHANNEL_PREMARKET_BRIEFING) ?: return false
+            if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        }
+        return true
+    }
+
     fun postPremarketBriefing(
         context: Context,
         title: String,
         message: String,
-    ) {
-        ensureChannels(context)
-        if (!hasNotificationPermission(context)) return
+    ): Boolean {
+        if (!canPostPremarketBriefing(context)) return false
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -121,8 +134,9 @@ object NotificationHelper {
             .setContentIntent(pendingIntent)
             .build()
 
-        runCatching {
+        return runCatching {
             NotificationManagerCompat.from(context).notify(PREMARKET_NOTIFICATION_ID, notification)
-        }
+            true
+        }.getOrDefault(false)
     }
 }
