@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">A股智策终端</string>
+    <string name="nav_watchlist">自选</string>
+    <string name="nav_portfolio">持仓</string>
+    <string name="nav_alerts">提醒</string>
+    <string name="nav_news">资讯</string>
+    <string name="nav_settings">设置</string>
+    <string name="disclaimer_notice">市场数据与策略仅供参考，不构成任何投资或交易建议。</string>
+    <string name="firebase_ai_notice">AI 深度策略分析需启用 Firebase AI Logic 后接入 Gemini 实时模型，当前展示为基于实时技术指标与资讯的本地示例策略（仅供参考）。</string>
+</resources>

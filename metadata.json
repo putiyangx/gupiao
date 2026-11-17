@@ -1,0 +1,6 @@
+{
+  "name": "A股智策终端",
+  "description": "专注沪深京A股的暗色金融终端：支持选股自选、持仓盈亏追踪、买卖价格与技术指标提醒推送、个股新闻公告聚合及AI交易策略建议。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
