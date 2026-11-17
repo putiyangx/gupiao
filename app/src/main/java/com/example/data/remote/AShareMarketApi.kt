@@ -6,6 +6,7 @@ import com.example.domain.model.AShareMarket
 import com.example.domain.model.KlineBar
 import com.example.domain.model.KlinePeriod
 import com.example.domain.model.MinutePoint
+import com.example.domain.model.ReplayKlineDataset
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
@@ -256,9 +257,59 @@ class AShareMarketApi {
             val bars = if (primaryBars.isNotEmpty()) {
                 primaryBars
             } else {
-                fetchTencentKlineFallback(sym, period, count)
+                fetchTencentKlineFallback(sym, period, count, allowUnadjustedFallback = true)
             }
             TechnicalIndicatorCalculator.enrichWithMovingAverages(bars)
+        }
+
+    suspend fun fetchReplayForwardDailyKline(symbol: String, count: Int = 260): ReplayKlineDataset =
+        withContext(Dispatchers.IO) {
+            val sym = AShareMarket.toSymbol(symbol)
+            val secid = AShareMarket.toEastmoneySecid(sym)
+
+            val eastmoneyBars = runCatching {
+                val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get" +
+                    "?secid=$secid&ut=fa5fd1943c7b386f172d6893dbfba10b" +
+                    "&fields1=f1,f2,f3,f4,f5,f6" +
+                    "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61" +
+                    "&klt=101&fqt=1&lmt=$count&end=20500101"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Referer", "https://quote.eastmoney.com/")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@runCatching emptyList()
+                    val json = JSONObject(response.body?.string().orEmpty())
+                    val arr = json.optJSONObject("data")?.optJSONArray("klines") ?: return@runCatching emptyList()
+                    parseEastmoneyKlines(arr)
+                }
+            }.getOrDefault(emptyList())
+
+            if (eastmoneyBars.isNotEmpty()) {
+                return@withContext ReplayKlineDataset(
+                    bars = eastmoneyBars,
+                    sourceLabel = "东方财富",
+                    adjustmentLabel = "前复权"
+                )
+            }
+
+            // Replay-dedicated fallback: strictly use Tencent qfqday (forward-adjusted) only, NEVER unadjusted "day"
+            val tencentQfqBars = fetchTencentKlineFallback(
+                symbol = sym,
+                period = KlinePeriod.DAY,
+                count = count,
+                allowUnadjustedFallback = false
+            )
+            if (tencentQfqBars.isNotEmpty()) {
+                return@withContext ReplayKlineDataset(
+                    bars = tencentQfqBars,
+                    sourceLabel = "腾讯财经",
+                    adjustmentLabel = "前复权"
+                )
+            }
+
+            throw IllegalStateException("未能获取前复权日K线数据（已过滤普通未复权后备数据），请稍后重试")
         }
 
     private fun parseEastmoneyKlines(arr: JSONArray): List<KlineBar> {
@@ -282,7 +333,12 @@ class AShareMarketApi {
         return list
     }
 
-    private fun fetchTencentKlineFallback(symbol: String, period: KlinePeriod, count: Int): List<KlineBar> {
+    private fun fetchTencentKlineFallback(
+        symbol: String,
+        period: KlinePeriod,
+        count: Int,
+        allowUnadjustedFallback: Boolean = true,
+    ): List<KlineBar> {
         return runCatching {
             val url = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get" +
                 "?param=$symbol,${period.tencentParam},,,$count,qfq"
@@ -301,7 +357,7 @@ class AShareMarketApi {
                     else -> "qfqday"
                 }
                 val arr = stockObj.optJSONArray(key)
-                    ?: stockObj.optJSONArray(period.tencentParam)
+                    ?: (if (allowUnadjustedFallback) stockObj.optJSONArray(period.tencentParam) else null)
                     ?: return emptyList()
                 val bars = ArrayList<KlineBar>(arr.length())
                 var prevClose = 0.0

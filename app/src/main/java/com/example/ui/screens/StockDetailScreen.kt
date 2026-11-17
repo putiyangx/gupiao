@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -136,6 +137,7 @@ fun StockDetailScreen(
     ) -> Unit,
     onGenerateAiStrategy: () -> Unit,
     onCreateAlertsFromAi: (AiStrategyAdvice) -> Unit,
+    onOpenReplay: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -179,13 +181,14 @@ fun StockDetailScreen(
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = quote?.name ?: state.fallbackName.ifBlank { state.symbol },
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         quote?.let {
                             MarketBadge("${it.market.label} ${it.code}")
@@ -193,6 +196,29 @@ fun StockDetailScreen(
                     }
                 },
                 actions = {
+                    OutlinedButton(
+                        onClick = onOpenReplay,
+                        border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("detail_open_replay")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = null,
+                            tint = CyanSignal,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "历史回放",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = CyanSignal,
+                            maxLines = 1
+                        )
+                    }
                     IconButton(
                         onClick = { showAlertDialog = true },
                         modifier = Modifier

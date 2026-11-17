@@ -30,11 +30,15 @@ import com.example.domain.model.KlinePeriod
 import com.example.domain.model.MinutePoint
 import com.example.domain.model.PortfolioBriefing
 import com.example.domain.model.PortfolioSummary
+import com.example.domain.model.ReplayKlineDataset
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockSearchResult
 import com.example.domain.model.TechnicalIndicators
+import com.example.domain.replay.HistoricalReplayEngine
+import com.example.domain.replay.ReplaySessionState
+import com.example.domain.replay.ReplaySetupValidation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -78,6 +82,17 @@ data class StockDetailUiState(
     val stockNews: List<StockNewsItem> = emptyList(),
     val isNewsLoading: Boolean = false,
     val aiStrategyState: AsyncUiState<AiStrategyAdvice> = AsyncUiState.Idle,
+)
+
+data class ReplayUiState(
+    val symbol: String = "",
+    val code: String = "",
+    val stockName: String = "",
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val dataset: ReplayKlineDataset? = null,
+    val session: ReplaySessionState? = null,
+    val setupErrorMessage: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -164,6 +179,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _actionFeedbackMessage = MutableStateFlow<String?>(null)
     val actionFeedbackMessage: StateFlow<String?> = _actionFeedbackMessage.asStateFlow()
 
+    private val _replayState = MutableStateFlow(ReplayUiState())
+    val replayState: StateFlow<ReplayUiState> = _replayState.asStateFlow()
+
     val holdingsWithQuotes: StateFlow<List<HoldingWithQuote>> = combine(
         holdingsRaw,
         quotesMap
@@ -207,6 +225,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var searchJob: Job? = null
     private var detailLoadJob: Job? = null
+    private var replayLoadJob: Job? = null
+    private var replayRequestSeq: Long = 0L
     private val indicatorCache = mutableMapOf<String, TechnicalIndicators>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
 
@@ -711,5 +731,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTradingHoursOnlyAlerts(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setTradingHoursOnlyAlerts(enabled) }
+    }
+
+    // --- Isolated Historical Replay State (never reads/writes alerts or holdings) ---
+
+    fun openHistoricalReplay(symbol: String, fallbackName: String = "") {
+        val cleanSym = AShareMarket.toSymbol(symbol)
+        val code = AShareMarket.extractCode(cleanSym)
+        val resolvedName = fallbackName.ifBlank {
+            _quotesMap.value[cleanSym]?.name ?: _detailState.value.quote?.name ?: code
+        }
+        replayLoadJob?.cancel()
+        val reqSeq = ++replayRequestSeq
+        _replayState.value = ReplayUiState(
+            symbol = cleanSym,
+            code = code,
+            stockName = resolvedName,
+            isLoading = true,
+            errorMessage = null,
+            dataset = null,
+            session = null,
+            setupErrorMessage = null
+        )
+        loadReplayBars(cleanSym, reqSeq)
+    }
+
+    fun retryHistoricalReplay() {
+        val current = _replayState.value
+        if (current.symbol.isBlank()) return
+        replayLoadJob?.cancel()
+        val reqSeq = ++replayRequestSeq
+        _replayState.update {
+            it.copy(
+                isLoading = true,
+                errorMessage = null,
+                session = null,
+                setupErrorMessage = null
+            )
+        }
+        loadReplayBars(current.symbol, reqSeq)
+    }
+
+    private fun loadReplayBars(symbol: String, reqSeq: Long) {
+        replayLoadJob = viewModelScope.launch {
+            val result = marketRepo.fetchReplayForwardDailyKline(symbol)
+            // Discard stale async results if symbol changed, restarted, or left replay
+            if (reqSeq != replayRequestSeq || _replayState.value.symbol != symbol) return@launch
+            result.onSuccess { dataset ->
+                _replayState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = null,
+                        dataset = dataset,
+                        session = null,
+                        setupErrorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                _replayState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.localizedMessage ?: "前复权日K线加载失败，请重试",
+                        dataset = null,
+                        session = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun startHistoricalReplay(
+        startIndex: Int,
+        stopLossPrice: Double?,
+        takeProfitPrice: Double?,
+    ) {
+        val current = _replayState.value
+        val bars = current.dataset?.bars.orEmpty()
+        when (val validation = HistoricalReplayEngine.startReplay(bars, startIndex, stopLossPrice, takeProfitPrice)) {
+            is ReplaySetupValidation.Valid -> {
+                _replayState.update {
+                    it.copy(
+                        session = validation.session,
+                        setupErrorMessage = null
+                    )
+                }
+            }
+            is ReplaySetupValidation.Invalid -> {
+                _replayState.update {
+                    it.copy(setupErrorMessage = validation.message)
+                }
+            }
+        }
+    }
+
+    fun advanceReplayNextDay() {
+        _replayState.update { state ->
+            val currentSession = state.session ?: return@update state
+            state.copy(session = HistoricalReplayEngine.advanceNextDay(currentSession))
+        }
+    }
+
+    fun restartHistoricalReplay() {
+        _replayState.update {
+            it.copy(
+                session = null,
+                setupErrorMessage = null
+            )
+        }
+    }
+
+    fun clearHistoricalReplay() {
+        replayLoadJob?.cancel()
+        replayRequestSeq++
+        _replayState.value = ReplayUiState()
     }
 }

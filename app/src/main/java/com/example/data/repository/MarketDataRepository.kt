@@ -1,14 +1,17 @@
 package com.example.data.repository
 
 import com.example.data.remote.AShareMarketApi
+import com.example.domain.indicators.TechnicalIndicatorCalculator
 import com.example.domain.model.AShareMarket
 import com.example.domain.model.KlineBar
 import com.example.domain.model.KlinePeriod
 import com.example.domain.model.MinutePoint
+import com.example.domain.model.ReplayKlineDataset
 import com.example.domain.model.ScreenerPreset
 import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockSearchResult
+import com.example.domain.replay.HistoricalReplayEngine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +36,14 @@ class MarketDataRepository(
 
     suspend fun fetchKline(symbol: String, period: KlinePeriod, count: Int = 90): Result<List<KlineBar>> = runCatching {
         api.fetchKline(symbol, period, count)
+    }
+
+    suspend fun fetchReplayForwardDailyKline(symbol: String): Result<ReplayKlineDataset> = runCatching {
+        val raw = api.fetchReplayForwardDailyKline(symbol, count = 260)
+        val clean = HistoricalReplayEngine.sanitizeDailyBars(raw.bars)
+            .let { if (it.size > 250) it.takeLast(250) else it }
+        val enriched = TechnicalIndicatorCalculator.enrichWithMovingAverages(clean)
+        raw.copy(bars = enriched)
     }
 
     suspend fun searchStocks(query: String): Result<List<StockSearchResult>> = runCatching {

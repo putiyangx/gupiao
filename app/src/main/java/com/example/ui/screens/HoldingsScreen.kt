@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Button
@@ -30,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -52,6 +54,7 @@ import com.example.domain.model.PortfolioSummary
 import com.example.ui.components.AddOrEditHoldingDialog
 import com.example.ui.components.DisclaimerFooter
 import com.example.ui.components.MarketBadge
+import com.example.ui.components.PositionSizingDialog
 import com.example.ui.components.StockChoice
 import com.example.ui.components.formatPrice
 import com.example.ui.components.formatSignedAmount
@@ -95,6 +98,7 @@ fun HoldingsScreen(
     val marketColors = LocalMarketColors.current
     var showHoldingDialog by remember { mutableStateOf(false) }
     var editingHolding by remember { mutableStateOf<HoldingWithQuote?>(null) }
+    var showPositionCalculator by remember { mutableStateOf(false) }
 
     val totalPnlColor = marketColors.colorForChange(summary.totalPnl)
     val todayPnlColor = marketColors.colorForChange(summary.todayPnl)
@@ -130,25 +134,54 @@ fun HoldingsScreen(
                         MarketBadge("${summary.holdingCount} 只持仓")
                     }
 
-                    Button(
-                        onClick = {
-                            editingHolding = null
-                            showHoldingDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TerminalAmber,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("add_holding_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("记持仓", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
+                        OutlinedButton(
+                            onClick = { showPositionCalculator = true },
+                            border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_position_calculator_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Calculate,
+                                contentDescription = null,
+                                tint = CyanSignal,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "仓位试算",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = CyanSignal
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                editingHolding = null
+                                showHoldingDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TerminalAmber,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("add_holding_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("记持仓", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
+                        }
                     }
                 }
 
@@ -450,6 +483,12 @@ fun HoldingsScreen(
                 onSaveHolding(id, sym, code, name, shares, cost, tp, sl, notes, autoAlert)
                 showHoldingDialog = false
             }
+        )
+    }
+
+    if (showPositionCalculator) {
+        PositionSizingDialog(
+            onDismiss = { showPositionCalculator = false }
         )
     }
 }

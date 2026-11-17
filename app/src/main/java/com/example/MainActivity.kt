@@ -85,9 +85,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.alerts.NotificationHelper
 import com.example.alerts.TriggeredAlertEvent
+import com.example.domain.model.AShareMarket
 import com.example.ui.MainViewModel
 import com.example.ui.components.StockChoice
 import com.example.ui.screens.AlertsScreen
+import com.example.ui.screens.HistoricalReplayScreen
 import com.example.ui.screens.HoldingsScreen
 import com.example.ui.screens.NewsScreen
 import com.example.ui.screens.SettingsScreen
@@ -108,8 +110,10 @@ object TerminalRoutes {
     const val ROUTE_NEWS = "news"
     const val ROUTE_SETTINGS = "settings"
     const val ROUTE_DETAIL = "detail/{symbol}"
+    const val ROUTE_REPLAY = "replay/{symbol}"
 
     fun detailRoute(symbol: String): String = "detail/$symbol"
+    fun replayRoute(symbol: String): String = "replay/$symbol"
 }
 
 private data class TopDestination(
@@ -221,6 +225,7 @@ private fun TerminalAppShell(
     val isNewsLoading by viewModel.isNewsLoading.collectAsStateWithLifecycle()
     val portfolioBriefing by viewModel.portfolioBriefing.collectAsStateWithLifecycle()
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+    val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val triggeredBanner by viewModel.triggeredBanner.collectAsStateWithLifecycle()
     val sessionStatus by viewModel.sessionStatus.collectAsStateWithLifecycle()
     val actionFeedbackMessage by viewModel.actionFeedbackMessage.collectAsStateWithLifecycle()
@@ -264,7 +269,8 @@ private fun TerminalAppShell(
         map.values.toList()
     }
 
-    val isDetailRoute = currentRoute?.startsWith("detail/") == true
+    val isDetailRoute = currentRoute?.startsWith("detail/") == true ||
+        currentRoute?.startsWith("replay/") == true
     val activeAlertCount = alerts.count { it.isEnabled }
 
     BoxWithConstraints(
@@ -502,7 +508,41 @@ private fun TerminalAppShell(
                                     viewModel.saveAlertRule(sym, code, name, type, threshold, triggerOnce)
                                 },
                                 onGenerateAiStrategy = viewModel::generateDetailAiStrategy,
-                                onCreateAlertsFromAi = viewModel::createAlertsFromAiStrategy
+                                onCreateAlertsFromAi = viewModel::createAlertsFromAiStrategy,
+                                onOpenReplay = {
+                                    val targetSym = detailState.symbol.ifBlank { currentSym }
+                                    if (targetSym.isNotBlank()) {
+                                        viewModel.openHistoricalReplay(
+                                            symbol = targetSym,
+                                            fallbackName = detailState.quote?.name ?: detailState.fallbackName
+                                        )
+                                        navController.navigate(TerminalRoutes.replayRoute(targetSym))
+                                    }
+                                }
+                            )
+                        }
+
+                        composable(
+                            route = TerminalRoutes.ROUTE_REPLAY,
+                            arguments = listOf(navArgument("symbol") { type = NavType.StringType })
+                        ) { entry ->
+                            val symArg = entry.arguments?.getString("symbol").orEmpty()
+                            LaunchedEffect(symArg) {
+                                val cleanSym = AShareMarket.toSymbol(symArg)
+                                if (symArg.isNotBlank() && replayState.symbol != cleanSym) {
+                                    viewModel.openHistoricalReplay(cleanSym)
+                                }
+                            }
+                            HistoricalReplayScreen(
+                                state = replayState,
+                                onBack = {
+                                    viewModel.clearHistoricalReplay()
+                                    navController.popBackStack()
+                                },
+                                onRetryLoad = viewModel::retryHistoricalReplay,
+                                onStartReplay = viewModel::startHistoricalReplay,
+                                onAdvanceNextDay = viewModel::advanceReplayNextDay,
+                                onRestartReplay = viewModel::restartHistoricalReplay
                             )
                         }
                     }

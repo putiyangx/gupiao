@@ -242,3 +242,9 @@ data class PortfolioSummary(
     val todayPnl: Double,
     val holdingCount: Int,
 )
+
+data class ReplayKlineDataset(
+    val bars: List<KlineBar>,
+    val sourceLabel: String,
+    val adjustmentLabel: String = "前复权",
+)
