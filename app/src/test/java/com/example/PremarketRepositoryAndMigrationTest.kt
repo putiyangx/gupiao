@@ -983,4 +983,39 @@ class PremarketRepositoryAndMigrationTest {
         assertNotNull(treasuryStatus.lastErrorMessage)
         assertTrue(treasuryStatus.usedCachedFallback)
     }
+
+    @Test
+    fun benchmarkFiveDayReturn_computesCompletedWindowAndMissingBelowSixBars() = runTest {
+        val db = createInMemoryDb()
+        val fakeRemote = FakePremarketDataSource()
+        val repo = PremarketBriefingRepository(db.stockDao(), db.premarketDao(), fakeRemote)
+
+        val now = epochAt("Asia/Shanghai", 2026, 11, 17, 8, 30)
+        // 6 completed bars (100 -> 110) + today's unclosed bar (before 16:15 CST) which must be excluded
+        fakeRemote.klinesBySecid["1.000001"] = listOf(
+            bar("2026-11-09", 100.0),
+            bar("2026-11-10", 102.0),
+            bar("2026-11-11", 104.0),
+            bar("2026-11-12", 105.0),
+            bar("2026-11-13", 108.0),
+            bar("2026-11-16", 110.0),
+            bar("2026-11-17", 115.0)
+        )
+        val snapFull = repo.refreshBriefing(nowMillis = now).snapshot
+        assertEquals("2026-11-09 ~ 2026-11-16", snapFull.benchmarkDateRange)
+        assertEquals(10.0, snapFull.benchmarkReturnPct!!, 0.001)
+
+        // Fewer than 6 completed bars (5 completed + 1 unclosed today bar) -> missing (null, never 0.0)
+        fakeRemote.klinesBySecid["1.000001"] = listOf(
+            bar("2026-11-10", 102.0),
+            bar("2026-11-11", 104.0),
+            bar("2026-11-12", 105.0),
+            bar("2026-11-13", 108.0),
+            bar("2026-11-16", 110.0),
+            bar("2026-11-17", 115.0)
+        )
+        val snapShort = repo.refreshBriefing(nowMillis = now + 60_000L).snapshot
+        assertNull(snapShort.benchmarkDateRange)
+        assertNull(snapShort.benchmarkReturnPct)
+    }
 }

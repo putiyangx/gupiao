@@ -248,7 +248,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var replayLoadJob: Job? = null
     private var premarketRefreshJob: Job? = null
     private var premarketRefreshSeq: Long = 0L
-    private var premarketMutationSeq: Long = 0L
     private var hasInitializedPremarketSession = false
     private var replayRequestSeq: Long = 0L
     private val indicatorCache = mutableMapOf<String, TechnicalIndicators>()
@@ -463,7 +462,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            premarketMutationSeq++
             refreshMarketQuotes()
             refreshAggregatedNews()
             syncPremarketCachedSnapshotIfLoaded()
@@ -473,7 +471,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteHolding(id: Long) {
         viewModelScope.launch {
             portfolioRepo.deleteHolding(id)
-            premarketMutationSeq++
             syncPremarketCachedSnapshotIfLoaded()
         }
     }
@@ -873,7 +870,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHoldingPremarketIndustry(symbol: String, bkCode: String?, industryName: String?) {
         viewModelScope.launch {
-            premarketMutationSeq++
             premarketRepo.setHoldingPrimaryIndustry(symbol, bkCode, industryName)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {
@@ -887,7 +883,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleHoldingPremarketTheme(symbol: String, theme: MacroTheme) {
         viewModelScope.launch {
-            premarketMutationSeq++
             premarketRepo.toggleHoldingTheme(symbol, theme)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {
@@ -914,7 +909,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 httpsUrl = httpsUrl,
                 themes = themes
             ).onSuccess {
-                premarketMutationSeq++
                 val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
                 _premarketState.update {
                     it.copy(
@@ -934,7 +928,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteManualBriefingEvent(dedupeKey: String) {
         viewModelScope.launch {
-            premarketMutationSeq++
             premarketRepo.deleteManualEvent(dedupeKey)
             val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
             if (cached != null) {

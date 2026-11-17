@@ -938,10 +938,23 @@ class PremarketBriefingRepository(
         catalogCount: Int,
         statuses: List<SourceStatusSnapshot>,
     ): PremarketBriefingSnapshot {
-        val windowBars = benchCompleted.takeLast(6)
-        val benchRange = if (windowBars.size >= 6) {
-            "${windowBars.first().date} ~ ${windowBars.last().date}"
-        } else null
+        val cleanBench = benchCompleted
+            .filter { PremarketCutoffAndAlignment.isValidIsoDate(it.date) && it.close.isFinite() && it.close > 0.0 }
+            .associateBy { it.date }
+            .values
+            .sortedBy { it.date }
+        val windowBars = cleanBench.takeLast(6)
+        val benchRange: String?
+        val benchmarkReturnPct: Double?
+        if (windowBars.size >= 6) {
+            val startClose = windowBars.first().close
+            val endClose = windowBars.last().close
+            benchRange = "${windowBars.first().date} ~ ${windowBars.last().date}"
+            benchmarkReturnPct = ((endClose / startClose) - 1.0) * 100.0
+        } else {
+            benchRange = null
+            benchmarkReturnPct = null
+        }
 
         val overseasByKey = overseasList.associateBy { it.seriesKey }
         val sortedEvents = events.sortedByDescending { it.publishedAtMillis }
@@ -969,7 +982,8 @@ class PremarketBriefingRepository(
             unmatchedEvents = unmatched,
             industryCatalogCount = catalogCount,
             sourceStatuses = statuses.sortedBy { it.displayName },
-            lastRefreshedAtMillis = lastSuccessMillis
+            lastRefreshedAtMillis = lastSuccessMillis,
+            benchmarkReturnPct = benchmarkReturnPct
         )
     }
 

@@ -170,4 +170,5 @@ data class PremarketBriefingSnapshot(
     val industryCatalogCount: Int,
     val sourceStatuses: List<SourceStatusSnapshot>,
     val lastRefreshedAtMillis: Long?,
+    val benchmarkReturnPct: Double? = null,
 )

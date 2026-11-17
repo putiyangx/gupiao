@@ -2,7 +2,9 @@ package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -137,7 +139,7 @@ class PremarketUiTest {
         }
 
         return PremarketBriefingSnapshot(
-            benchmarkDateRange = "2026-11-09 ~ 2026-11-16",
+            benchmarkDateRange = if (withHoldings) "2026-11-09 ~ 2026-11-16" else null,
             benchmarkSourceLabel = "上证指数 (1.000001)",
             holdingsCountDeduplicated = if (withHoldings) 1 else 0,
             holdingComparisons = if (withHoldings) listOf(comparison) else emptyList(),
@@ -148,7 +150,8 @@ class PremarketUiTest {
             unmatchedEvents = if (withHoldings) emptyList() else listOf(event),
             industryCatalogCount = 2,
             sourceStatuses = emptyList(),
-            lastRefreshedAtMillis = 1_794_800_000_000L
+            lastRefreshedAtMillis = 1_794_800_000_000L,
+            benchmarkReturnPct = if (withHoldings) 10.0 else null
         )
     }
 
@@ -239,8 +242,14 @@ class PremarketUiTest {
         composeTestRule.onNodeWithTag("toggle_premarket_notify").performClick()
         assertEquals(true, notifyToggleValue)
 
-        // Matched event & excess percentage points & holding theme toggle
+        // Matched event, benchmark 5-day summary, excess percentage points & holding theme toggle
         composeTestRule.onNodeWithText("BIS Advanced Computing Rule").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("premarket_briefing_list")
+            .performScrollToNode(hasTestTag("premarket_benchmark_summary"))
+        composeTestRule.onNodeWithText("上证近5日 +10.00%").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("2026-11-09 ~ 2026-11-16") and hasAnyAncestor(hasTestTag("premarket_benchmark_summary"))
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithTag("premarket_briefing_list")
             .performScrollToNode(hasTestTag("briefing_holding_688981"))
         composeTestRule.onNodeWithText("+7.00 个百分点").assertIsDisplayed()
@@ -286,6 +295,10 @@ class PremarketUiTest {
         }
 
         composeTestRule.onNodeWithTag("request_briefing_notif_permission").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("premarket_briefing_list")
+            .performScrollToNode(hasTestTag("premarket_benchmark_summary"))
+        composeTestRule.onNodeWithText("上证近5日 缺失").assertIsDisplayed()
+        composeTestRule.onNodeWithText("基准窗口不足 6 日").assertIsDisplayed()
         composeTestRule.onNodeWithTag("premarket_briefing_list")
             .performScrollToNode(hasTestTag("briefing_empty_holdings"))
         composeTestRule.onNodeWithTag("briefing_empty_holdings").assertIsDisplayed()

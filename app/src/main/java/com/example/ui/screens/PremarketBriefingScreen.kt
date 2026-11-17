@@ -435,6 +435,10 @@ fun PremarketBriefingScreen(
                             )
                         }
 
+                        item {
+                            BenchmarkSummaryStrip(snapshot = snapshot)
+                        }
+
                         if (snapshot.holdingsCountDeduplicated == 0) {
                             item {
                                 Surface(
@@ -1072,6 +1076,79 @@ private fun UnmatchedEventRow(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun BenchmarkSummaryStrip(snapshot: PremarketBriefingSnapshot) {
+    val marketColors = LocalMarketColors.current
+    val benchStatus = snapshot.sourceStatuses.firstOrNull { it.sourceKey == "benchmark_1.000001" }
+    val pct = snapshot.benchmarkReturnPct
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = ElevatedCardBg,
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("premarket_benchmark_summary")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (pct != null) {
+                            "上证近5日 ${formatSignedPct(pct)}"
+                        } else {
+                            "上证近5日 缺失"
+                        },
+                        style = TerminalMonoMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = if (pct != null) marketColors.colorForChange(pct) else TextMuted
+                    )
+                    if (benchStatus?.usedCachedFallback == true) {
+                        MarketBadge(
+                            text = "旧缓存",
+                            containerColor = TerminalAmberDim,
+                            textColor = TerminalAmber
+                        )
+                    } else if (!benchStatus?.lastErrorMessage.isNullOrBlank()) {
+                        MarketBadge(
+                            text = "获取失败",
+                            containerColor = TerminalAmberDim,
+                            textColor = TerminalAmber
+                        )
+                    }
+                }
+                Text(
+                    text = snapshot.benchmarkDateRange ?: "基准窗口不足 6 日",
+                    style = TerminalMonoSmall.copy(fontSize = 10.sp),
+                    color = TextMuted
+                )
+            }
+            if (!benchStatus?.lastErrorMessage.isNullOrBlank()) {
+                val detail = if (benchStatus?.usedCachedFallback == true) {
+                    "旧缓存（${benchStatus.lastErrorMessage}）"
+                } else {
+                    "未获取：${benchStatus?.lastErrorMessage}"
+                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = TerminalAmber
+                )
+            }
+        }
     }
 }
 
