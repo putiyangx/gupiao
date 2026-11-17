@@ -312,6 +312,33 @@ class AShareMarketApi {
             throw IllegalStateException("未能获取前复权日K线数据（已过滤普通未复权后备数据），请稍后重试")
         }
 
+    suspend fun fetchEastmoneyDailyKlineBySecid(secid: String, count: Int = 20): List<KlineBar> =
+        withContext(Dispatchers.IO) {
+            val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get" +
+                "?secid=$secid&ut=fa5fd1943c7b386f172d6893dbfba10b" +
+                "&fields1=f1,f2,f3,f4,f5,f6" +
+                "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61" +
+                "&klt=101&fqt=1&lmt=$count&end=20500101"
+            val request = Request.Builder()
+                .url(url)
+                .header("Referer", "https://quote.eastmoney.com/")
+                .header("User-Agent", USER_AGENT)
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("东方财富日K接口请求失败 HTTP ${response.code} ($secid)")
+                }
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) {
+                    throw IllegalStateException("东方财富日K返回空响应 ($secid)")
+                }
+                val json = JSONObject(body)
+                val arr = json.optJSONObject("data")?.optJSONArray("klines")
+                    ?: throw IllegalStateException("东方财富日K无 klines 字段 ($secid)")
+                parseEastmoneyKlines(arr)
+            }
+        }
+
     private fun parseEastmoneyKlines(arr: JSONArray): List<KlineBar> {
         val list = ArrayList<KlineBar>(arr.length())
         for (i in 0 until arr.length()) {

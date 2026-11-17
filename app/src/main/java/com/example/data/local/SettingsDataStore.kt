@@ -17,6 +17,7 @@ data class UserPreferences(
     val refreshIntervalSeconds: Int = 10,
     val backgroundPushEnabled: Boolean = true,
     val tradingHoursOnlyAlerts: Boolean = true,
+    val premarketBriefingNotifyEnabled: Boolean = false,
 )
 
 class SettingsDataStore(context: Context) {
@@ -27,6 +28,7 @@ class SettingsDataStore(context: Context) {
         val REFRESH_INTERVAL_SEC = intPreferencesKey("refresh_interval_seconds")
         val BACKGROUND_PUSH_ENABLED = booleanPreferencesKey("background_push_enabled")
         val TRADING_HOURS_ONLY_ALERTS = booleanPreferencesKey("trading_hours_only_alerts")
+        val PREMARKET_BRIEFING_NOTIFY_ENABLED = booleanPreferencesKey("premarket_briefing_notify_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -34,7 +36,8 @@ class SettingsDataStore(context: Context) {
             redUpGreenDown = prefs[Keys.RED_UP_GREEN_DOWN] ?: true,
             refreshIntervalSeconds = prefs[Keys.REFRESH_INTERVAL_SEC] ?: 10,
             backgroundPushEnabled = prefs[Keys.BACKGROUND_PUSH_ENABLED] ?: true,
-            tradingHoursOnlyAlerts = prefs[Keys.TRADING_HOURS_ONLY_ALERTS] ?: true
+            tradingHoursOnlyAlerts = prefs[Keys.TRADING_HOURS_ONLY_ALERTS] ?: true,
+            premarketBriefingNotifyEnabled = prefs[Keys.PREMARKET_BRIEFING_NOTIFY_ENABLED] ?: false
         )
     }
 
@@ -52,5 +55,9 @@ class SettingsDataStore(context: Context) {
 
     suspend fun setTradingHoursOnlyAlerts(enabled: Boolean) {
         dataStore.edit { it[Keys.TRADING_HOURS_ONLY_ALERTS] = enabled }
+    }
+
+    suspend fun setPremarketBriefingNotifyEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.PREMARKET_BRIEFING_NOTIFY_ENABLED] = enabled }
     }
 }

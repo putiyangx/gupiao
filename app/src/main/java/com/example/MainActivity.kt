@@ -92,6 +92,7 @@ import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.HistoricalReplayScreen
 import com.example.ui.screens.HoldingsScreen
 import com.example.ui.screens.NewsScreen
+import com.example.ui.screens.PremarketBriefingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockDetailScreen
 import com.example.ui.screens.WatchlistScreenerScreen
@@ -111,6 +112,7 @@ object TerminalRoutes {
     const val ROUTE_SETTINGS = "settings"
     const val ROUTE_DETAIL = "detail/{symbol}"
     const val ROUTE_REPLAY = "replay/{symbol}"
+    const val ROUTE_PREMARKET_BRIEFING = "premarket_briefing"
 
     fun detailRoute(symbol: String): String = "detail/$symbol"
     fun replayRoute(symbol: String): String = "replay/$symbol"
@@ -159,6 +161,7 @@ private val TOP_DESTINATIONS = listOf(
 class MainActivity : ComponentActivity() {
 
     private var pendingAlertSymbol by mutableStateOf<String?>(null)
+    private var pendingOpenPremarketBriefing by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,6 +170,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         pendingAlertSymbol = intent?.getStringExtra(NotificationHelper.EXTRA_ALERT_SYMBOL)
+        pendingOpenPremarketBriefing =
+            intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_PREMARKET_BRIEFING, false) == true
 
         setContent {
             val viewModel: MainViewModel = viewModel()
@@ -176,7 +181,9 @@ class MainActivity : ComponentActivity() {
                 TerminalAppShell(
                     viewModel = viewModel,
                     deepLinkSymbol = pendingAlertSymbol,
-                    onConsumeDeepLink = { pendingAlertSymbol = null }
+                    onConsumeDeepLink = { pendingAlertSymbol = null },
+                    openPremarketBriefing = pendingOpenPremarketBriefing,
+                    onConsumePremarketBriefing = { pendingOpenPremarketBriefing = false }
                 )
             }
         }
@@ -188,6 +195,9 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra(NotificationHelper.EXTRA_ALERT_SYMBOL)?.let { sym ->
             pendingAlertSymbol = sym
         }
+        if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_PREMARKET_BRIEFING, false)) {
+            pendingOpenPremarketBriefing = true
+        }
     }
 }
 
@@ -196,6 +206,8 @@ private fun TerminalAppShell(
     viewModel: MainViewModel,
     deepLinkSymbol: String?,
     onConsumeDeepLink: () -> Unit,
+    openPremarketBriefing: Boolean,
+    onConsumePremarketBriefing: () -> Unit,
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -226,6 +238,7 @@ private fun TerminalAppShell(
     val portfolioBriefing by viewModel.portfolioBriefing.collectAsStateWithLifecycle()
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
+    val premarketState by viewModel.premarketState.collectAsStateWithLifecycle()
     val triggeredBanner by viewModel.triggeredBanner.collectAsStateWithLifecycle()
     val sessionStatus by viewModel.sessionStatus.collectAsStateWithLifecycle()
     val actionFeedbackMessage by viewModel.actionFeedbackMessage.collectAsStateWithLifecycle()
@@ -251,10 +264,24 @@ private fun TerminalAppShell(
         navController.navigate(TerminalRoutes.detailRoute(symbol))
     }
 
+    val openPremarketBriefingPage: () -> Unit = {
+        viewModel.openPremarketBriefing()
+        navController.navigate(TerminalRoutes.ROUTE_PREMARKET_BRIEFING) {
+            launchSingleTop = true
+        }
+    }
+
     LaunchedEffect(deepLinkSymbol) {
         if (!deepLinkSymbol.isNullOrBlank()) {
             openStockDetail(deepLinkSymbol, "")
             onConsumeDeepLink()
+        }
+    }
+
+    LaunchedEffect(openPremarketBriefing) {
+        if (openPremarketBriefing) {
+            openPremarketBriefingPage()
+            onConsumePremarketBriefing()
         }
     }
 
@@ -270,7 +297,8 @@ private fun TerminalAppShell(
     }
 
     val isDetailRoute = currentRoute?.startsWith("detail/") == true ||
-        currentRoute?.startsWith("replay/") == true
+        currentRoute?.startsWith("replay/") == true ||
+        currentRoute == TerminalRoutes.ROUTE_PREMARKET_BRIEFING
     val activeAlertCount = alerts.count { it.isEnabled }
 
     BoxWithConstraints(
@@ -416,7 +444,8 @@ private fun TerminalAppShell(
                                 watchlistChoices = stockChoices,
                                 onSaveHolding = viewModel::saveHolding,
                                 onDeleteHolding = viewModel::deleteHolding,
-                                onOpenStockDetail = openStockDetail
+                                onOpenStockDetail = openStockDetail,
+                                onOpenPremarketBriefing = openPremarketBriefingPage
                             )
                         }
 
@@ -452,7 +481,8 @@ private fun TerminalAppShell(
                                 portfolioBriefingState = portfolioBriefing,
                                 onSelectFilter = viewModel::setNewsFilter,
                                 onRefreshNews = viewModel::refreshAggregatedNews,
-                                onOpenStockDetail = openStockDetail
+                                onOpenStockDetail = openStockDetail,
+                                onOpenPremarketBriefing = openPremarketBriefingPage
                             )
                         }
 
@@ -469,7 +499,28 @@ private fun TerminalAppShell(
                                 onSendTestPush = {
                                     if (!hasNotifPermission) requestNotificationPermission()
                                     viewModel.sendTestPushNotification()
-                                }
+                                },
+                                onSetPremarketBriefingNotify = viewModel::setPremarketBriefingNotifyEnabled
+                            )
+                        }
+
+                        composable(TerminalRoutes.ROUTE_PREMARKET_BRIEFING) {
+                            LaunchedEffect(Unit) {
+                                viewModel.openPremarketBriefing()
+                            }
+                            PremarketBriefingScreen(
+                                state = premarketState,
+                                notifyEnabled = prefs.premarketBriefingNotifyEnabled,
+                                hasNotificationPermission = hasNotifPermission,
+                                onBack = { navController.popBackStack() },
+                                onRefresh = { forceCatalog -> viewModel.refreshPremarketBriefing(forceCatalog) },
+                                onToggleNotifyEnabled = viewModel::setPremarketBriefingNotifyEnabled,
+                                onRequestNotificationPermission = requestNotificationPermission,
+                                onSelectHoldingIndustry = viewModel::setHoldingPremarketIndustry,
+                                onToggleHoldingTheme = viewModel::toggleHoldingPremarketTheme,
+                                onAddManualEvent = viewModel::addManualBriefingEvent,
+                                onClearManualEventError = viewModel::clearManualBriefingEventError,
+                                onDeleteManualEvent = viewModel::deleteManualBriefingEvent
                             )
                         }
 

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertCheckWorker
 import com.example.alerts.AlertEvaluatorEngine
 import com.example.alerts.NotificationHelper
+import com.example.alerts.PremarketBriefingWorker
 import com.example.alerts.TriggeredAlertEvent
 import com.example.data.local.AlertLogEntity
 import com.example.data.local.AlertRuleEntity
@@ -15,9 +16,11 @@ import com.example.data.local.SettingsDataStore
 import com.example.data.local.UserPreferences
 import com.example.data.local.WatchlistEntity
 import com.example.data.repository.AiStrategyRepository
+import com.example.data.repository.BriefingNotificationResult
 import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.PlaceholderAiStrategyRepository
 import com.example.data.repository.PortfolioRepository
+import com.example.data.repository.PremarketBriefingRepository
 import com.example.domain.indicators.TechnicalIndicatorCalculator
 import com.example.domain.model.AShareMarket
 import com.example.domain.model.AShareSessionStatus
@@ -36,6 +39,9 @@ import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockSearchResult
 import com.example.domain.model.TechnicalIndicators
+import com.example.domain.premarket.IndustryCatalogItem
+import com.example.domain.premarket.MacroTheme
+import com.example.domain.premarket.PremarketBriefingSnapshot
 import com.example.domain.replay.HistoricalReplayEngine
 import com.example.domain.replay.ReplaySessionState
 import com.example.domain.replay.ReplaySetupValidation
@@ -95,11 +101,22 @@ data class ReplayUiState(
     val setupErrorMessage: String? = null,
 )
 
+data class PremarketBriefingUiState(
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val snapshot: PremarketBriefingSnapshot? = null,
+    val industryCatalog: List<IndustryCatalogItem> = emptyList(),
+    val manualEventError: String? = null,
+    val lastNotificationHint: String? = null,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
     private val portfolioRepo = PortfolioRepository(db.stockDao())
+    private val premarketRepo = PremarketBriefingRepository(db.stockDao(), db.premarketDao())
     private val marketRepo = MarketDataRepository()
     private val aiRepo: AiStrategyRepository = PlaceholderAiStrategyRepository()
     private val alertEngine = AlertEvaluatorEngine(application, portfolioRepo, marketRepo)
@@ -182,6 +199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _replayState = MutableStateFlow(ReplayUiState())
     val replayState: StateFlow<ReplayUiState> = _replayState.asStateFlow()
 
+    private val _premarketState = MutableStateFlow(PremarketBriefingUiState())
+    val premarketState: StateFlow<PremarketBriefingUiState> = _premarketState.asStateFlow()
+
     val holdingsWithQuotes: StateFlow<List<HoldingWithQuote>> = combine(
         holdingsRaw,
         quotesMap
@@ -226,6 +246,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var searchJob: Job? = null
     private var detailLoadJob: Job? = null
     private var replayLoadJob: Job? = null
+    private var premarketRefreshJob: Job? = null
+    private var hasInitializedPremarketSession = false
     private var replayRequestSeq: Long = 0L
     private val indicatorCache = mutableMapOf<String, TechnicalIndicators>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
@@ -235,6 +257,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val prefs = settingsStore.preferencesFlow.first()
             AlertCheckWorker.scheduleOrUpdate(application, prefs.backgroundPushEnabled)
+            PremarketBriefingWorker.scheduleOrUpdate(application, prefs.premarketBriefingNotifyEnabled)
+        }
+        viewModelScope.launch {
+            premarketRepo.industryCatalogFlow.collect { catalog ->
+                _premarketState.update { it.copy(industryCatalog = catalog) }
+            }
         }
         startPollingLoop()
         loadScreener(_screenerPreset.value)
@@ -435,12 +463,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshMarketQuotes()
             refreshAggregatedNews()
+            syncPremarketCachedSnapshotIfLoaded()
         }
     }
 
     fun deleteHolding(id: Long) {
         viewModelScope.launch {
             portfolioRepo.deleteHolding(id)
+            syncPremarketCachedSnapshotIfLoaded()
         }
     }
 
@@ -731,6 +761,173 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTradingHoursOnlyAlerts(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setTradingHoursOnlyAlerts(enabled) }
+    }
+
+    fun setPremarketBriefingNotifyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setPremarketBriefingNotifyEnabled(enabled)
+            PremarketBriefingWorker.scheduleOrUpdate(getApplication(), enabled)
+            _premarketState.update {
+                it.copy(
+                    lastNotificationHint = if (enabled) {
+                        "已开启盘前简报通知（仅交易日 07:30–09:30 检查官方新事件，每日最多 1 条）"
+                    } else {
+                        "已关闭盘前简报后台通知"
+                    }
+                )
+            }
+        }
+    }
+
+    // --- Premarket Risk Briefing Actions ---
+
+    private suspend fun syncPremarketCachedSnapshotIfLoaded() {
+        if (!hasInitializedPremarketSession && _premarketState.value.snapshot == null) return
+        val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull() ?: return
+        _premarketState.update { it.copy(snapshot = cached) }
+    }
+
+    fun openPremarketBriefing() {
+        viewModelScope.launch {
+            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
+            if (cached != null) {
+                _premarketState.update {
+                    it.copy(
+                        snapshot = cached,
+                        isLoading = false,
+                        errorMessage = null
+                    )
+                }
+            }
+            if (!hasInitializedPremarketSession) {
+                hasInitializedPremarketSession = true
+                refreshPremarketBriefing(forceCatalogRefresh = false)
+            }
+        }
+    }
+
+    fun refreshPremarketBriefing(forceCatalogRefresh: Boolean = false) {
+        premarketRefreshJob?.cancel()
+        premarketRefreshJob = viewModelScope.launch {
+            val hasSnapshot = _premarketState.value.snapshot != null
+            _premarketState.update {
+                it.copy(
+                    isLoading = !hasSnapshot,
+                    isRefreshing = true,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                premarketRepo.refreshBriefing(forceCatalogRefresh = forceCatalogRefresh)
+            }.onSuccess { result ->
+                val notifyEnabled = preferences.value.premarketBriefingNotifyEnabled
+                val hasPerm = NotificationHelper.hasNotificationPermission(getApplication())
+                val holdings = result.snapshot.holdingComparisons.map { it.config }
+                val notifyOutcome = runCatching {
+                    premarketRepo.maybeNotifyInBriefingWindow(
+                        freshOfficialEvents = result.freshOfficialEvents,
+                        holdings = holdings,
+                        notifyEnabled = notifyEnabled,
+                        hasPermission = hasPerm
+                    ) { title, message ->
+                        NotificationHelper.postPremarketBriefing(getApplication(), title, message)
+                    }
+                }.getOrNull()
+
+                val hint = when (notifyOutcome) {
+                    is BriefingNotificationResult.Sent -> "已发送今日盘前简报通知（${notifyOutcome.beijingDate}）"
+                    BriefingNotificationResult.PermissionDenied -> "检测到匹配官方新事件，但系统通知权限未开启"
+                    else -> _premarketState.value.lastNotificationHint
+                }
+
+                _premarketState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = null,
+                        snapshot = result.snapshot,
+                        lastNotificationHint = hint
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _premarketState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = err.localizedMessage ?: "盘前简报刷新失败，请重试"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setHoldingPremarketIndustry(symbol: String, bkCode: String?, industryName: String?) {
+        viewModelScope.launch {
+            premarketRepo.setHoldingPrimaryIndustry(symbol, bkCode, industryName)
+            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
+            if (cached != null) {
+                _premarketState.update { it.copy(snapshot = cached) }
+            }
+            if (!bkCode.isNullOrBlank()) {
+                refreshPremarketBriefing(forceCatalogRefresh = false)
+            }
+        }
+    }
+
+    fun toggleHoldingPremarketTheme(symbol: String, theme: MacroTheme) {
+        viewModelScope.launch {
+            premarketRepo.toggleHoldingTheme(symbol, theme)
+            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
+            if (cached != null) {
+                _premarketState.update { it.copy(snapshot = cached) }
+            }
+        }
+    }
+
+    fun clearManualBriefingEventError() {
+        _premarketState.update { it.copy(manualEventError = null) }
+    }
+
+    fun addManualBriefingEvent(
+        title: String,
+        dateIso: String,
+        httpsUrl: String,
+        themes: Set<MacroTheme>,
+        onSuccess: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            premarketRepo.addManualEvent(
+                title = title,
+                dateIso = dateIso,
+                httpsUrl = httpsUrl,
+                themes = themes
+            ).onSuccess {
+                val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
+                _premarketState.update {
+                    it.copy(
+                        snapshot = cached ?: it.snapshot,
+                        manualEventError = null
+                    )
+                }
+                _actionFeedbackMessage.value = "已保存手动事件（仅在简报内展示，不纳入通知推送）"
+                onSuccess()
+            }.onFailure { err ->
+                _premarketState.update {
+                    it.copy(manualEventError = err.localizedMessage ?: "保存失败，请检查输入")
+                }
+            }
+        }
+    }
+
+    fun deleteManualBriefingEvent(dedupeKey: String) {
+        viewModelScope.launch {
+            premarketRepo.deleteManualEvent(dedupeKey)
+            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
+            if (cached != null) {
+                _premarketState.update { it.copy(snapshot = cached) }
+            }
+        }
     }
 
     // --- Isolated Historical Replay State (never reads/writes alerts or holdings) ---

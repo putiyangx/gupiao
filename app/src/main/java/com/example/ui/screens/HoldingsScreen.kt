@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -93,6 +94,7 @@ fun HoldingsScreen(
     ) -> Unit,
     onDeleteHolding: (Long) -> Unit,
     onOpenStockDetail: (symbol: String, name: String) -> Unit,
+    onOpenPremarketBriefing: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val marketColors = LocalMarketColors.current
@@ -134,54 +136,82 @@ fun HoldingsScreen(
                         MarketBadge("${summary.holdingCount} 只持仓")
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = {
+                            editingHolding = null
+                            showHoldingDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TerminalAmber,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("add_holding_button")
                     ) {
-                        OutlinedButton(
-                            onClick = { showPositionCalculator = true },
-                            border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.7f)),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .minimumInteractiveComponentSize()
-                                .testTag("open_position_calculator_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Calculate,
-                                contentDescription = null,
-                                tint = CyanSignal,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "仓位试算",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = CyanSignal
-                            )
-                        }
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("记持仓", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
 
-                        Button(
-                            onClick = {
-                                editingHolding = null
-                                showHoldingDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = TerminalAmber,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .minimumInteractiveComponentSize()
-                                .testTag("add_holding_button")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("记持仓", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
-                        }
+                // Balanced Tool Strip: Premarket Risk Briefing & Position Sizing Calculator
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenPremarketBriefing,
+                        border = BorderStroke(1.dp, TerminalAmber.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 36.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_premarket_briefing_from_holdings")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Assessment,
+                            contentDescription = null,
+                            tint = TerminalAmber,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "盘前简报",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = TerminalAmber
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showPositionCalculator = true },
+                        border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 36.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("open_position_calculator_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Calculate,
+                            contentDescription = null,
+                            tint = CyanSignal,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "仓位试算",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = CyanSignal
+                        )
                     }
                 }
 

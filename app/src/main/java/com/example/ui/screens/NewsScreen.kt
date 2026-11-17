@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +86,7 @@ fun NewsScreen(
     onSelectFilter: (NewsFilter) -> Unit,
     onRefreshNews: () -> Unit,
     onOpenStockDetail: (symbol: String, name: String) -> Unit,
+    onOpenPremarketBriefing: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -134,17 +137,45 @@ fun NewsScreen(
                             color = TextMuted
                         )
                     }
-                    IconButton(
-                        onClick = onRefreshNews,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("refresh_news_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isNewsLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = TerminalAmber)
-                        } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = "刷新资讯", tint = TerminalAmber, modifier = Modifier.size(20.dp))
+                        OutlinedButton(
+                            onClick = onOpenPremarketBriefing,
+                            border = BorderStroke(1.dp, TerminalAmber.copy(alpha = 0.7f)),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("open_premarket_briefing_from_news")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Assessment,
+                                contentDescription = null,
+                                tint = TerminalAmber,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "盘前简报",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TerminalAmber
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshNews,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("refresh_news_button")
+                        ) {
+                            if (isNewsLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = TerminalAmber)
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = "刷新资讯", tint = TerminalAmber, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }

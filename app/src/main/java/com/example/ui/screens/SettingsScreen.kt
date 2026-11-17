@@ -23,6 +23,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,8 +58,17 @@ fun SettingsScreen(
     onSetTradingHoursOnlyAlerts: (Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSendTestPush: () -> Unit,
+    onSetPremarketBriefingNotify: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var pendingEnableBriefingNotify by remember { mutableStateOf(false) }
+    LaunchedEffect(hasNotificationPermission, pendingEnableBriefingNotify) {
+        if (pendingEnableBriefingNotify && hasNotificationPermission) {
+            pendingEnableBriefingNotify = false
+            onSetPremarketBriefingNotify(true)
+        }
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -199,6 +213,42 @@ fun SettingsScreen(
                                 checkedTrackColor = TerminalAmber
                             ),
                             modifier = Modifier.testTag("toggle_trading_hours_only")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("持仓盘前风险简报通知 (WorkManager)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "仅交易日 07:30–09:30 检查匹配持仓主题的官方新事件，每日最多 1 条（默认关闭）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = preferences.premarketBriefingNotifyEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    if (hasNotificationPermission) {
+                                        onSetPremarketBriefingNotify(true)
+                                    } else {
+                                        pendingEnableBriefingNotify = true
+                                        onRequestNotificationPermission()
+                                    }
+                                } else {
+                                    pendingEnableBriefingNotify = false
+                                    onSetPremarketBriefingNotify(false)
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = androidx.compose.ui.graphics.Color.White,
+                                checkedTrackColor = TerminalAmber
+                            ),
+                            modifier = Modifier.testTag("settings_toggle_premarket_notify")
                         )
                     }
 
