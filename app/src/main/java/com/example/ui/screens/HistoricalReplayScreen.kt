@@ -147,6 +147,9 @@ fun HistoricalReplayScreen(
                                 color = TextMuted
                             )
                         }
+                        state.cacheLabel?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = TerminalAmber)
+                        }
                     }
                 }
             )

@@ -1,0 +1,22 @@
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+    environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      TZ: Asia/Shanghai
+    secrets:
+      - admin_password
+    volumes:
+      - terminal_data:/data
+
+secrets:
+  admin_password:
+    file: ./secrets/admin_password.txt
+
+volumes:
+  terminal_data:

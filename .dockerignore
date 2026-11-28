@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!backend/
+!backend/build.gradle.kts
+!backend/gradle.properties
+!backend/settings.gradle.kts
+!backend/src/
+!backend/src/**
+!shared/
+!shared/build.gradle.kts
+!shared/src/
+!shared/src/**

@@ -290,16 +290,16 @@ class PremarketRepositoryAndMigrationTest {
     }
 
     @Test
-    fun settingsDataStore_premarketNotifyDefaultsFalseAndUpdates() = runTest {
+    fun settingsDataStore_deviceColorsPersistLocally() = runTest {
         val store = SettingsDataStore(context)
         val initial = store.preferencesFlow.first()
-        assertFalse(initial.premarketBriefingNotifyEnabled)
+        assertTrue(initial.redUpGreenDown)
 
-        store.setPremarketBriefingNotifyEnabled(true)
-        assertTrue(store.preferencesFlow.first().premarketBriefingNotifyEnabled)
+        store.setRedUpGreenDown(false)
+        assertFalse(store.preferencesFlow.first().redUpGreenDown)
 
-        store.setPremarketBriefingNotifyEnabled(false)
-        assertFalse(store.preferencesFlow.first().premarketBriefingNotifyEnabled)
+        store.setRedUpGreenDown(true)
+        assertTrue(store.preferencesFlow.first().redUpGreenDown)
     }
 
     @Test

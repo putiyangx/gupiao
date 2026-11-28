@@ -59,10 +59,16 @@ sealed interface BriefingNotificationResult {
 }
 
 class PremarketBriefingRepository(
-    private val stockDao: StockDao,
+    private val readHoldings: suspend () -> List<HoldingEntity>,
     private val premarketDao: PremarketDao,
     private val remote: PremarketDataSource = PremarketRemoteClient(),
 ) {
+    constructor(
+        stockDao: StockDao,
+        premarketDao: PremarketDao,
+        remote: PremarketDataSource = PremarketRemoteClient(),
+    ) : this(stockDao::getHoldingsOnce, premarketDao, remote)
+
     val holdingTagsFlow: Flow<List<HoldingBriefingTagEntity>> = premarketDao.observeHoldingTags()
 
     val industryCatalogFlow: Flow<List<IndustryCatalogItem>> =
@@ -118,7 +124,7 @@ class PremarketBriefingRepository(
 
     suspend fun getCurrentHoldingsConfig(): List<HoldingBriefingConfig> =
         buildDeduplicatedHoldings(
-            stockDao.getHoldingsOnce(),
+            readHoldings(),
             premarketDao.getHoldingTagsOnce()
         )
 
@@ -129,6 +135,30 @@ class PremarketBriefingRepository(
         themes: Set<MacroTheme>,
         nowMillis: Long = System.currentTimeMillis(),
     ): Result<ParsedBriefingEvent> = runCatching {
+        val event = buildManualEvent(title, dateIso, httpsUrl, themes, nowMillis)
+        premarketDao.upsertBriefingEvents(listOf(event.toEntity(fetchedAt = nowMillis)))
+        event
+    }
+
+    suspend fun editManualEvent(
+        dedupeKey: String,
+        title: String,
+        dateIso: String,
+        httpsUrl: String,
+        themes: Set<MacroTheme>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        val event = buildManualEvent(title, dateIso, httpsUrl, themes, nowMillis)
+        premarketDao.replaceManualEvent(dedupeKey, event.toEntity(fetchedAt = nowMillis))
+    }
+
+    private fun buildManualEvent(
+        title: String,
+        dateIso: String,
+        httpsUrl: String,
+        themes: Set<MacroTheme>,
+        nowMillis: Long,
+    ): ParsedBriefingEvent {
         val cleanTitle = title.trim()
         require(cleanTitle.isNotBlank()) { "请输入事件标题" }
         require(PremarketCutoffAndAlignment.isValidIsoDate(dateIso.trim())) { "请输入有效日期（YYYY-MM-DD）" }
@@ -145,7 +175,7 @@ class PremarketBriefingRepository(
             externalId = "$cleanDate|$cleanTitle",
             canonicalUrl = canonicalUrl
         )
-        val event = ParsedBriefingEvent(
+        return ParsedBriefingEvent(
             dedupeKey = dedupeKey,
             source = BriefingEventSource.MANUAL,
             title = cleanTitle,
@@ -157,8 +187,6 @@ class PremarketBriefingRepository(
             themes = themes,
             isManual = true
         )
-        premarketDao.upsertBriefingEvents(listOf(event.toEntity(fetchedAt = nowMillis)))
-        event
     }
 
     suspend fun deleteManualEvent(dedupeKey: String) {
@@ -170,7 +198,7 @@ class PremarketBriefingRepository(
 
     suspend fun loadCachedSnapshot(nowMillis: Long = System.currentTimeMillis()): PremarketBriefingSnapshot {
         val holdings = buildDeduplicatedHoldings(
-            stockDao.getHoldingsOnce(),
+            readHoldings(),
             premarketDao.getHoldingTagsOnce()
         )
         val cachedSnapshots = premarketDao.getAllSeriesSnapshotsOnce().associateBy { it.seriesKey }
@@ -278,7 +306,7 @@ class PremarketBriefingRepository(
         forceCatalogRefresh: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
     ): RefreshBriefingResult = coroutineScope {
-        val rawHoldings = stockDao.getHoldingsOnce()
+        val rawHoldings = readHoldings()
         val tags = premarketDao.getHoldingTagsOnce()
         val holdings = buildDeduplicatedHoldings(rawHoldings, tags)
 
@@ -523,7 +551,7 @@ class PremarketBriefingRepository(
 
         // Re-read current holdings and tags AFTER slow network operations so mid-refresh edits are reflected
         val latestHoldings = buildDeduplicatedHoldings(
-            stockDao.getHoldingsOnce(),
+            readHoldings(),
             premarketDao.getHoldingTagsOnce()
         )
         val latestSnapshots = premarketDao.getAllSeriesSnapshotsOnce().associateBy { it.seriesKey }

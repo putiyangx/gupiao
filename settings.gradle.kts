@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "AShareTerminal"
 
 include(":app")
+include(":shared")

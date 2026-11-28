@@ -12,6 +12,7 @@ import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockSearchResult
 import com.example.domain.replay.HistoricalReplayEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -28,6 +29,11 @@ class MarketDataRepository(
 
     suspend fun fetchBatchQuotes(symbols: List<String>): Result<Map<String, StockQuote>> = runCatching {
         if (symbols.isEmpty()) emptyMap() else api.fetchQuotes(symbols)
+    }
+
+    suspend fun fetchAlertQuotes(symbols: List<String>): Result<Map<String, StockQuote>> = runCatching {
+        // The per-symbol display fallback does not provide an observation timestamp.
+        api.fetchQuotes(symbols, allowSingleFallback = false)
     }
 
     suspend fun fetchMinuteChart(symbol: String): Result<List<MinutePoint>> = runCatching {
@@ -56,6 +62,7 @@ class MarketDataRepository(
 
     suspend fun fetchNewsForStocks(
         stocks: List<Triple<String, String, String>>, // (symbol, code, name)
+        failIfUnavailable: Boolean = false,
     ): Result<List<StockNewsItem>> = runCatching {
         if (stocks.isEmpty()) return@runCatching emptyList()
         val limited = stocks.distinctBy { it.first }.take(8)
@@ -63,11 +70,14 @@ class MarketDataRepository(
             val deferred = limited.mapIndexed { idx, (symbol, code, name) ->
                 async {
                     if (idx > 0) delay(120L * idx)
-                    runCatching { api.fetchStockNews(symbol, code, name) }.getOrDefault(emptyList())
+                    runCatching { api.fetchStockNews(symbol, code, name) }.onFailure {
+                        if (it is CancellationException) throw it
+                    }
                 }
             }
-            deferred.awaitAll()
-                .flatten()
+            val responses = deferred.awaitAll()
+            if (failIfUnavailable && responses.all { it.isFailure }) responses.first().getOrThrow()
+            responses.flatMap { it.getOrDefault(emptyList()) }
                 .distinctBy { "${it.stockCode}_${it.title}" }
                 .sortedByDescending { it.publishTime }
         }

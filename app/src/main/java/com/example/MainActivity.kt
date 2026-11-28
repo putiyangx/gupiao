@@ -1,16 +1,12 @@
 package com.example
 
-import android.Manifest
-import android.content.Intent
 import android.graphics.Color as AndroidColor
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -32,17 +28,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
@@ -63,19 +60,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -83,16 +75,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.alerts.NotificationHelper
-import com.example.alerts.TriggeredAlertEvent
 import com.example.domain.model.AShareMarket
 import com.example.ui.MainViewModel
 import com.example.ui.components.StockChoice
 import com.example.ui.screens.AlertsScreen
 import com.example.ui.screens.HistoricalReplayScreen
 import com.example.ui.screens.HoldingsScreen
+import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.NewsScreen
 import com.example.ui.screens.PremarketBriefingScreen
+import com.example.ui.screens.ServerLoginScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockDetailScreen
 import com.example.ui.screens.WatchlistScreenerScreen
@@ -110,6 +102,7 @@ object TerminalRoutes {
     const val ROUTE_ALERTS = "alerts"
     const val ROUTE_NEWS = "news"
     const val ROUTE_SETTINGS = "settings"
+    const val ROUTE_INBOX = "inbox"
     const val ROUTE_DETAIL = "detail/{symbol}"
     const val ROUTE_REPLAY = "replay/{symbol}"
     const val ROUTE_PREMARKET_BRIEFING = "premarket_briefing"
@@ -145,6 +138,12 @@ private val TOP_DESTINATIONS = listOf(
         unselectedIcon = Icons.Outlined.Notifications
     ),
     TopDestination(
+        route = TerminalRoutes.ROUTE_INBOX,
+        label = "消息",
+        selectedIcon = Icons.Filled.Inbox,
+        unselectedIcon = Icons.Outlined.Inbox
+    ),
+    TopDestination(
         route = TerminalRoutes.ROUTE_NEWS,
         label = "资讯",
         selectedIcon = Icons.Filled.Newspaper,
@@ -159,9 +158,7 @@ private val TOP_DESTINATIONS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
-
-    private var pendingAlertSymbol by mutableStateOf<String?>(null)
-    private var pendingOpenPremarketBriefing by mutableStateOf(false)
+    private val terminal: MainViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -169,47 +166,33 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
-        pendingAlertSymbol = intent?.getStringExtra(NotificationHelper.EXTRA_ALERT_SYMBOL)
-        pendingOpenPremarketBriefing =
-            intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_PREMARKET_BRIEFING, false) == true
-
         setContent {
-            val viewModel: MainViewModel = viewModel()
-            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-
+            val prefs by terminal.preferences.collectAsStateWithLifecycle()
+            val account by terminal.serverAccount.collectAsStateWithLifecycle()
             AShareTerminalTheme(redUpGreenDown = prefs.redUpGreenDown) {
-                TerminalAppShell(
-                    viewModel = viewModel,
-                    deepLinkSymbol = pendingAlertSymbol,
-                    onConsumeDeepLink = { pendingAlertSymbol = null },
-                    openPremarketBriefing = pendingOpenPremarketBriefing,
-                    onConsumePremarketBriefing = { pendingOpenPremarketBriefing = false }
-                )
+                val scopeId = account.scopeId
+                if (scopeId == null) {
+                    ServerLoginScreen(account, terminal::signIn)
+                } else {
+                    key(scopeId) { TerminalAppShell(terminal) }
+                }
             }
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        intent.getStringExtra(NotificationHelper.EXTRA_ALERT_SYMBOL)?.let { sym ->
-            pendingAlertSymbol = sym
-        }
-        if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_PREMARKET_BRIEFING, false)) {
-            pendingOpenPremarketBriefing = true
-        }
+    override fun onResume() {
+        super.onResume()
+        terminal.setForeground(true)
+    }
+
+    override fun onPause() {
+        terminal.setForeground(false)
+        super.onPause()
     }
 }
 
 @Composable
-private fun TerminalAppShell(
-    viewModel: MainViewModel,
-    deepLinkSymbol: String?,
-    onConsumeDeepLink: () -> Unit,
-    openPremarketBriefing: Boolean,
-    onConsumePremarketBriefing: () -> Unit,
-) {
-    val context = LocalContext.current
+private fun TerminalAppShell(viewModel: MainViewModel) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -239,25 +222,11 @@ private fun TerminalAppShell(
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
     val replayState by viewModel.replayState.collectAsStateWithLifecycle()
     val premarketState by viewModel.premarketState.collectAsStateWithLifecycle()
-    val triggeredBanner by viewModel.triggeredBanner.collectAsStateWithLifecycle()
+    val account by viewModel.serverAccount.collectAsStateWithLifecycle()
+    val inbox by viewModel.inbox.collectAsStateWithLifecycle()
+    val connectionProblem by viewModel.connectionProblem.collectAsStateWithLifecycle()
     val sessionStatus by viewModel.sessionStatus.collectAsStateWithLifecycle()
     val actionFeedbackMessage by viewModel.actionFeedbackMessage.collectAsStateWithLifecycle()
-
-    var hasNotifPermission by remember {
-        mutableStateOf(NotificationHelper.hasNotificationPermission(context))
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasNotifPermission = granted || NotificationHelper.hasNotificationPermission(context)
-    }
-    val requestNotificationPermission: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            hasNotifPermission = true
-        }
-    }
 
     val openStockDetail: (String, String) -> Unit = { symbol, name ->
         viewModel.openStockDetail(symbol, name)
@@ -265,23 +234,8 @@ private fun TerminalAppShell(
     }
 
     val openPremarketBriefingPage: () -> Unit = {
-        viewModel.openPremarketBriefing()
         navController.navigate(TerminalRoutes.ROUTE_PREMARKET_BRIEFING) {
             launchSingleTop = true
-        }
-    }
-
-    LaunchedEffect(deepLinkSymbol) {
-        if (!deepLinkSymbol.isNullOrBlank()) {
-            openStockDetail(deepLinkSymbol, "")
-            onConsumeDeepLink()
-        }
-    }
-
-    LaunchedEffect(openPremarketBriefing) {
-        if (openPremarketBriefing) {
-            openPremarketBriefingPage()
-            onConsumePremarketBriefing()
         }
     }
 
@@ -335,7 +289,11 @@ private fun TerminalAppShell(
                                 NavIconWithBadge(
                                     dest = dest,
                                     selected = selected,
-                                    alertCount = activeAlertCount
+                                    count = when (dest.route) {
+                                        TerminalRoutes.ROUTE_INBOX -> inbox.page.unreadCount
+                                        TerminalRoutes.ROUTE_ALERTS -> activeAlertCount
+                                        else -> 0
+                                    }
                                 )
                             },
                             label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
@@ -356,6 +314,17 @@ private fun TerminalAppShell(
             Scaffold(
                 containerColor = ObsidianBg,
                 contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    connectionProblem?.let { message ->
+                        Text(
+                            text = message,
+                            color = TerminalAmber,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.fillMaxWidth().statusBarsPadding().background(TerminalAmberDim)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                },
                 bottomBar = {
                     if (!useRail && !isDetailRoute) {
                         NavigationBar(
@@ -380,7 +349,11 @@ private fun TerminalAppShell(
                                         NavIconWithBadge(
                                             dest = dest,
                                             selected = selected,
-                                            alertCount = activeAlertCount
+                                            count = when (dest.route) {
+                                                TerminalRoutes.ROUTE_INBOX -> inbox.page.unreadCount
+                                                TerminalRoutes.ROUTE_ALERTS -> activeAlertCount
+                                                else -> 0
+                                            }
                                         )
                                     },
                                     label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
@@ -406,7 +379,7 @@ private fun TerminalAppShell(
                 ) {
                     NavHost(
                         navController = navController,
-                        startDestination = TerminalRoutes.ROUTE_WATCHLIST
+                        startDestination = TerminalRoutes.ROUTE_WATCHLIST,
                     ) {
                         composable(TerminalRoutes.ROUTE_WATCHLIST) {
                             WatchlistScreenerScreen(
@@ -455,20 +428,28 @@ private fun TerminalAppShell(
                                 alertLogs = alertLogs,
                                 quotesMap = quotesMap,
                                 availableChoices = stockChoices,
-                                hasNotificationPermission = hasNotifPermission,
                                 tradingHoursOnlyAlerts = prefs.tradingHoursOnlyAlerts,
-                                onRequestNotificationPermission = requestNotificationPermission,
                                 onSaveAlert = { sym, code, name, type, threshold, triggerOnce ->
                                     viewModel.saveAlertRule(sym, code, name, type, threshold, triggerOnce)
                                 },
                                 onToggleAlert = viewModel::toggleAlertEnabled,
                                 onDeleteAlert = viewModel::deleteAlert,
                                 onClearLogs = viewModel::clearAlertLogs,
-                                onSendTestPush = {
-                                    if (!hasNotifPermission) requestNotificationPermission()
-                                    viewModel.sendTestPushNotification()
-                                },
+                                onSendTestMessage = viewModel::sendTestMessage,
                                 onOpenStockDetail = openStockDetail
+                            )
+                        }
+
+                        composable(TerminalRoutes.ROUTE_INBOX) {
+                            LaunchedEffect(Unit) { viewModel.reloadInbox() }
+                            InboxScreen(
+                                state = inbox,
+                                onRefresh = viewModel::reloadInbox,
+                                onOpen = viewModel::openMessage,
+                                onReadAll = viewModel::markMessagesRead,
+                                onLoadOlder = viewModel::loadOlderMessages,
+                                onOpenStock = { symbol -> openStockDetail(symbol, "") },
+                                onOpenBriefing = openPremarketBriefingPage,
                             )
                         }
 
@@ -490,17 +471,15 @@ private fun TerminalAppShell(
                             SettingsScreen(
                                 preferences = prefs,
                                 sessionStatus = sessionStatus,
-                                hasNotificationPermission = hasNotifPermission,
+                                accountName = account.username,
+                                serverEndpoint = account.endpoint,
                                 onSetRedUpGreenDown = viewModel::setRedUpGreenDown,
                                 onSetRefreshInterval = viewModel::setRefreshIntervalSeconds,
                                 onSetBackgroundPush = viewModel::setBackgroundPushEnabled,
                                 onSetTradingHoursOnlyAlerts = viewModel::setTradingHoursOnlyAlerts,
-                                onRequestNotificationPermission = requestNotificationPermission,
-                                onSendTestPush = {
-                                    if (!hasNotifPermission) requestNotificationPermission()
-                                    viewModel.sendTestPushNotification()
-                                },
-                                onSetPremarketBriefingNotify = viewModel::setPremarketBriefingNotifyEnabled
+                                onSendTestMessage = viewModel::sendTestMessage,
+                                onSetPremarketBriefingNotify = viewModel::setPremarketBriefingNotifyEnabled,
+                                onSignOut = viewModel::signOut,
                             )
                         }
 
@@ -511,11 +490,9 @@ private fun TerminalAppShell(
                             PremarketBriefingScreen(
                                 state = premarketState,
                                 notifyEnabled = prefs.premarketBriefingNotifyEnabled,
-                                hasNotificationPermission = hasNotifPermission,
                                 onBack = { navController.popBackStack() },
                                 onRefresh = { forceCatalog -> viewModel.refreshPremarketBriefing(forceCatalog) },
                                 onToggleNotifyEnabled = viewModel::setPremarketBriefingNotifyEnabled,
-                                onRequestNotificationPermission = requestNotificationPermission,
                                 onSelectHoldingIndustry = viewModel::setHoldingPremarketIndustry,
                                 onToggleHoldingTheme = viewModel::toggleHoldingPremarketTheme,
                                 onAddManualEvent = viewModel::addManualBriefingEvent,
@@ -598,27 +575,6 @@ private fun TerminalAppShell(
                         }
                     }
 
-                    // Live Alert Triggered Floating Banner
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = triggeredBanner != null,
-                        enter = slideInVertically { -it },
-                        exit = slideOutVertically { -it },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        triggeredBanner?.let { event ->
-                            LiveAlertBanner(
-                                event = event,
-                                onClick = {
-                                    viewModel.dismissTriggeredBanner()
-                                    openStockDetail(event.symbol, event.name)
-                                },
-                                onDismiss = viewModel::dismissTriggeredBanner
-                            )
-                        }
-                    }
-
                     // Action Feedback Toast Banner (e.g., AI Alerts Created)
                     LaunchedEffect(actionFeedbackMessage) {
                         if (actionFeedbackMessage != null) {
@@ -672,9 +628,9 @@ private fun TerminalAppShell(
 }
 
 @Composable
-private fun NavIconWithBadge(dest: TopDestination, selected: Boolean, alertCount: Int) {
+private fun NavIconWithBadge(dest: TopDestination, selected: Boolean, count: Int) {
     val icon = if (selected) dest.selectedIcon else dest.unselectedIcon
-    if (dest.route == TerminalRoutes.ROUTE_ALERTS && alertCount > 0) {
+    if (count > 0) {
         BadgedBox(
             badge = {
                 Badge(
@@ -682,7 +638,7 @@ private fun NavIconWithBadge(dest: TopDestination, selected: Boolean, alertCount
                     contentColor = androidx.compose.ui.graphics.Color.White
                 ) {
                     Text(
-                        text = if (alertCount > 9) "9+" else "$alertCount",
+                        text = if (count > 9) "9+" else "$count",
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
@@ -692,54 +648,5 @@ private fun NavIconWithBadge(dest: TopDestination, selected: Boolean, alertCount
         }
     } else {
         Icon(icon, contentDescription = dest.label)
-    }
-}
-
-@Composable
-private fun LiveAlertBanner(
-    event: TriggeredAlertEvent,
-    onClick: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = TerminalSlate,
-        border = BorderStroke(1.5.dp, TerminalAmber),
-        shadowElevation = 8.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Notifications,
-                contentDescription = "行情预警触发",
-                tint = TerminalAmber,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = event.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TerminalAmber,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = event.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Filled.Close, contentDescription = "关闭提醒横幅", tint = TextSecondary)
-            }
-        }
     }
 }

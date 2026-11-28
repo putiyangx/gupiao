@@ -4,23 +4,28 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertCheckWorker
-import com.example.alerts.AlertEvaluatorEngine
-import com.example.alerts.NotificationHelper
 import com.example.alerts.PremarketBriefingWorker
-import com.example.alerts.TriggeredAlertEvent
 import com.example.data.local.AlertLogEntity
 import com.example.data.local.AlertRuleEntity
-import com.example.data.local.AppDatabase
 import com.example.data.local.HoldingEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.UserPreferences
 import com.example.data.local.WatchlistEntity
 import com.example.data.repository.AiStrategyRepository
-import com.example.data.repository.BriefingNotificationResult
-import com.example.data.repository.MarketDataRepository
 import com.example.data.repository.PlaceholderAiStrategyRepository
-import com.example.data.repository.PortfolioRepository
-import com.example.data.repository.PremarketBriefingRepository
+import com.example.BuildConfig
+import com.example.data.server.AccountSnapshot
+import com.example.data.server.INBOX_PAGE_SIZE
+import com.example.data.server.InboxPage
+import com.example.data.server.ServerApi
+import com.example.data.server.ServerMessage
+import com.example.data.server.ServerRead
+import com.example.data.server.ServerResponseException
+import com.example.data.server.ServerSession
+import com.example.data.server.ServerSessionStore
+import com.example.data.server.ServerSettings
+import com.example.data.server.serverEndpoint
+import com.example.data.server.serverResult
 import com.example.domain.indicators.TechnicalIndicatorCalculator
 import com.example.domain.model.AShareMarket
 import com.example.domain.model.AShareSessionStatus
@@ -45,19 +50,26 @@ import com.example.domain.premarket.PremarketBriefingSnapshot
 import com.example.domain.replay.HistoricalReplayEngine
 import com.example.domain.replay.ReplaySessionState
 import com.example.domain.replay.ReplaySetupValidation
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,6 +100,7 @@ data class StockDetailUiState(
     val stockNews: List<StockNewsItem> = emptyList(),
     val isNewsLoading: Boolean = false,
     val aiStrategyState: AsyncUiState<AiStrategyAdvice> = AsyncUiState.Idle,
+    val chartCacheLabel: String? = null,
 )
 
 data class ReplayUiState(
@@ -99,6 +112,7 @@ data class ReplayUiState(
     val dataset: ReplayKlineDataset? = null,
     val session: ReplaySessionState? = null,
     val setupErrorMessage: String? = null,
+    val cacheLabel: String? = null,
 )
 
 data class PremarketBriefingUiState(
@@ -108,33 +122,68 @@ data class PremarketBriefingUiState(
     val snapshot: PremarketBriefingSnapshot? = null,
     val industryCatalog: List<IndustryCatalogItem> = emptyList(),
     val manualEventError: String? = null,
-    val lastNotificationHint: String? = null,
+)
+
+internal data class ServerAccountUiState(
+    val checking: Boolean = true,
+    val endpoint: String = BuildConfig.STOCK_SERVER_URL,
+    val username: String = "",
+    val scopeId: String? = null,
+    val error: String? = null,
+)
+
+internal data class InboxUiState(
+    val page: InboxPage = InboxPage(),
+    val canLoadOlder: Boolean = false,
+    val loadingOlder: Boolean = false,
+    val error: String? = null,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val db = AppDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
-    private val portfolioRepo = PortfolioRepository(db.stockDao())
-    private val premarketRepo = PremarketBriefingRepository(db.stockDao(), db.premarketDao())
-    private val marketRepo = MarketDataRepository()
+    private val sessionStore = ServerSessionStore(application)
     private val aiRepo: AiStrategyRepository = PlaceholderAiStrategyRepository()
-    private val alertEngine = AlertEvaluatorEngine(application, portfolioRepo, marketRepo)
+    private var accountSession: ServerSession? = null
+    private var accountApi: ServerApi? = null
+    private var accountScope: CoroutineScope? = null
+    private val serverApi: ServerApi get() = checkNotNull(accountApi)
+    private var foreground = false
+    private var foregroundJob: Job? = null
+    private val stateLock = Mutex()
+    private val marketLock = Mutex()
+    private val inboxLock = Mutex()
 
-    val preferences: StateFlow<UserPreferences> = settingsStore.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UserPreferences())
+    private val _serverAccount = MutableStateFlow(ServerAccountUiState())
+    internal val serverAccount = _serverAccount.asStateFlow()
+    private val _connectionProblem = MutableStateFlow<String?>(null)
+    val connectionProblem = _connectionProblem.asStateFlow()
+    private val _inbox = MutableStateFlow(InboxUiState())
+    internal val inbox = _inbox.asStateFlow()
+    private val accountSnapshot = MutableStateFlow<AccountSnapshot?>(null)
 
-    val watchlist: StateFlow<List<WatchlistEntity>> = portfolioRepo.watchlistFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val preferences: StateFlow<UserPreferences> = combine(
+        settingsStore.preferencesFlow, accountSnapshot
+    ) { local, account ->
+        val remote = account?.settings ?: ServerSettings()
+        local.copy(
+            tradingHoursOnlyAlerts = remote.tradingHoursOnlyAlerts,
+            backgroundPushEnabled = remote.backgroundPushEnabled,
+            premarketBriefingNotifyEnabled = remote.premarketBriefingNotifyEnabled,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
-    val holdingsRaw: StateFlow<List<HoldingEntity>> = portfolioRepo.holdingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val watchlist: StateFlow<List<WatchlistEntity>> = accountSnapshot.map { it?.watchlist.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val alerts: StateFlow<List<AlertRuleEntity>> = portfolioRepo.alertsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val holdingsRaw: StateFlow<List<HoldingEntity>> = accountSnapshot.map { it?.holdings.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val alertLogs: StateFlow<List<AlertLogEntity>> = portfolioRepo.alertLogsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val alerts: StateFlow<List<AlertRuleEntity>> = accountSnapshot.map { it?.alerts.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val alertLogs: StateFlow<List<AlertLogEntity>> = accountSnapshot.map { it?.alertLogs.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _indices = MutableStateFlow<List<StockQuote>>(emptyList())
     val indices: StateFlow<List<StockQuote>> = _indices.asStateFlow()
@@ -187,8 +236,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _detailState = MutableStateFlow(StockDetailUiState())
     val detailState: StateFlow<StockDetailUiState> = _detailState.asStateFlow()
 
-    private val _triggeredBanner = MutableStateFlow<TriggeredAlertEvent?>(null)
-    val triggeredBanner: StateFlow<TriggeredAlertEvent?> = _triggeredBanner.asStateFlow()
 
     private val _sessionStatus = MutableStateFlow(AShareTradingSessionHelper.getSessionStatus())
     val sessionStatus: StateFlow<AShareSessionStatus> = _sessionStatus.asStateFlow()
@@ -244,115 +291,338 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private var searchJob: Job? = null
+    private var screenerJob: Job? = null
+    private var newsJob: Job? = null
     private var detailLoadJob: Job? = null
+    private var detailNewsJob: Job? = null
     private var replayLoadJob: Job? = null
     private var premarketRefreshJob: Job? = null
     private var premarketRefreshSeq: Long = 0L
-    private var hasInitializedPremarketSession = false
     private var replayRequestSeq: Long = 0L
-    private val indicatorCache = mutableMapOf<String, TechnicalIndicators>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
+    private val dateTimeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
 
     init {
-        NotificationHelper.ensureChannels(application)
+        AlertCheckWorker.cancelLegacyWork(application)
+        PremarketBriefingWorker.cancelLegacyWork(application)
         viewModelScope.launch {
-            val prefs = settingsStore.preferencesFlow.first()
-            AlertCheckWorker.scheduleOrUpdate(application, prefs.backgroundPushEnabled)
-            PremarketBriefingWorker.scheduleOrUpdate(application, prefs.premarketBriefingNotifyEnabled)
-        }
-        viewModelScope.launch {
-            premarketRepo.industryCatalogFlow.collect { catalog ->
-                _premarketState.update { it.copy(industryCatalog = catalog) }
+            val previous = withContext(Dispatchers.IO) {
+                sessionStore.load()?.takeIf { serverEndpoint(it.endpoint, BuildConfig.DEBUG) != null }
+                    ?: run {
+                        sessionStore.clearCredentials()
+                        sessionStore.clearOrphanedSnapshots()
+                        null
+                    }
             }
+            if (previous == null) _serverAccount.update { it.copy(checking = false) }
+            else activateSession(previous)
         }
-        startPollingLoop()
-        loadScreener(_screenerPreset.value)
-        refreshAggregatedNews()
     }
 
-    private fun startPollingLoop() {
+    internal fun signIn(endpoint: String, username: String, password: String) {
+        if (_serverAccount.value.checking || accountSession != null) return
+        val target = serverEndpoint(endpoint, BuildConfig.DEBUG)
+        if (target == null || username.isBlank() || password.isEmpty()) {
+            _serverAccount.update { it.copy(error = "请输入有效的服务器地址、账号和密码") }
+            return
+        }
+        _serverAccount.value = ServerAccountUiState(
+            checking = true, endpoint = target.toString(), username = username.trim()
+        )
         viewModelScope.launch {
-            while (isActive) {
+            serverResult {
+                val session = ServerApi.login(target, username.trim(), password)
+                withContext(Dispatchers.IO) { sessionStore.save(session) }
+                session
+            }.onSuccess(::activateSession).onFailure { error ->
+                _serverAccount.update {
+                    it.copy(
+                        checking = false,
+                        error = if (error is ServerResponseException && error.status == 401) {
+                            "账号或密码错误"
+                        } else {
+                            "登录失败：${error.localizedMessage ?: "无法连接服务器"}"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun activateSession(session: ServerSession) {
+        val endpoint = serverEndpoint(session.endpoint, BuildConfig.DEBUG) ?: return
+        val api = ServerApi(endpoint, session.token, sessionStore.cacheFor(session)) {
+            if (accountSession?.scopeId == session.scopeId) endSession(expired = true)
+        }
+        accountSession = session
+        accountApi = api
+        accountScope = CoroutineScope(
+            viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job])
+        )
+        _serverAccount.value = ServerAccountUiState(
+            checking = false, endpoint = session.endpoint, username = session.username, scopeId = session.scopeId
+        )
+        launchAccount {
+            api.cachedState()?.takeIf { accountSnapshot.value == null }?.let(::applyAccountSnapshot)
+        }
+        startForegroundRefresh()
+    }
+
+    internal fun signOut() = endSession(expired = false)
+
+    private fun endSession(expired: Boolean) {
+        val oldApi = accountApi ?: return
+        accountScope?.cancel()
+        accountScope = null
+        accountApi = null
+        accountSession = null
+        foregroundJob = null
+        sessionStore.clearCredentials()
+        clearAccountUi()
+        _serverAccount.update {
+            it.copy(
+                checking = false,
+                scopeId = null,
+                error = if (expired) "会话已失效，请重新登录" else null,
+            )
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { oldApi.clearCache() }
+            if (!expired) serverResult { oldApi.logout() }
+        }
+    }
+
+    private fun clearAccountUi() {
+        accountSnapshot.value = null
+        _connectionProblem.value = null
+        _inbox.value = InboxUiState()
+        _indices.value = emptyList()
+        _quotesMap.value = emptyMap()
+        _priceDirections.value = emptyMap()
+        _lastSyncLabel.value = "连接行情中..."
+        _marketError.value = null
+        _isRefreshing.value = false
+        _screenerPreset.value = ScreenerPreset.HOT_GAINERS
+        _screenerQuotes.value = emptyList()
+        _isScreenerLoading.value = false
+        clearSearch()
+        _newsFilter.value = NewsFilter.ALL
+        _newsItems.value = emptyList()
+        _isNewsLoading.value = false
+        _portfolioBriefing.value = AsyncUiState.Idle
+        _detailState.value = StockDetailUiState()
+        clearHistoricalReplay()
+        premarketRefreshSeq++
+        _premarketState.value = PremarketBriefingUiState()
+        _actionFeedbackMessage.value = null
+    }
+
+    private fun launchAccount(block: suspend CoroutineScope.() -> Unit) {
+        accountScope?.launch(block = block)
+    }
+
+    internal fun setForeground(active: Boolean) {
+        if (foreground == active) return
+        foreground = active
+        if (active) {
+            startForegroundRefresh()
+        } else {
+            foregroundJob?.cancel()
+            foregroundJob = null
+        }
+    }
+
+    private fun startForegroundRefresh() {
+        if (!foreground || foregroundJob?.isActive == true) return
+        val refreshInitialViews = accountSnapshot.value == null || _screenerQuotes.value.isEmpty()
+        foregroundJob = accountScope?.launch {
+            launch {
+                while (isActive) {
+                    refreshInbox()
+                    delay(10_000L)
+                }
+            }
+            launch {
+                var firstRefresh = true
+                while (isActive) {
+                    refreshAccount()
+                    if (firstRefresh && refreshInitialViews) {
+                        loadScreener()
+                        refreshAggregatedNews()
+                    }
+                    refreshMarketQuotes()
+                    firstRefresh = false
+                    delay(preferences.value.refreshIntervalSeconds.coerceIn(5, 60) * 1000L)
+                }
+            }
+        }
+    }
+
+    fun refreshNow() = launchAccount {
+        coroutineScope {
+            launch { refreshInbox() }
+            launch {
+                refreshAccount()
                 refreshMarketQuotes()
-                val intervalSec = preferences.value.refreshIntervalSeconds.coerceIn(5, 60)
-                delay(intervalSec * 1000L)
             }
         }
     }
 
-    fun refreshNow() {
-        viewModelScope.launch {
-            refreshMarketQuotes()
-        }
+    private suspend fun refreshAccount() = stateLock.withLock { refreshAccountLocked() }
+
+    private suspend fun refreshAccountLocked() {
+        serverResult { serverApi.getState() }
+            .onSuccess(::applyAccountSnapshot)
+            .onFailure {
+                _connectionProblem.value = if (accountSnapshot.value != null) {
+                    "服务器连接不可用 · 正在查看上次同步的数据"
+                } else {
+                    "服务器连接不可用 · 请检查连接后重试"
+                }
+            }
     }
 
-    private suspend fun refreshMarketQuotes() {
+    private fun applyAccountSnapshot(read: ServerRead<AccountSnapshot>) {
+        accountSnapshot.value = read.value
+        _connectionProblem.value =
+            if (read.fromDeviceCache) "离线数据 · 同步于 ${dateTimeFormat.format(Date(read.asOf))}" else null
+    }
+
+    private fun cacheLabel(read: ServerRead<*>): String? =
+        if (read.isStale) "缓存数据 · ${dateTimeFormat.format(Date(read.asOf))}" else null
+
+    private suspend fun refreshMarketQuotes() = marketLock.withLock {
         _isRefreshing.value = true
         _sessionStatus.value = AShareTradingSessionHelper.getSessionStatus()
         try {
-            val watchSyms = portfolioRepo.getWatchlistOnce().map { it.symbol }
-            val holdSyms = portfolioRepo.getHoldingsOnce().map { it.symbol }
-            val alertSyms = portfolioRepo.getEnabledAlertsOnce().map { it.symbol }
+            val snapshot = accountSnapshot.value
+            val watchSyms = snapshot?.watchlist.orEmpty().map { it.symbol }
+            val holdSyms = snapshot?.holdings.orEmpty().map { it.symbol }
+            val alertSyms = snapshot?.alerts.orEmpty().filter { it.isEnabled }.map { it.symbol }
             val detailSym = _detailState.value.symbol.takeIf { it.isNotBlank() }
-
-            val allSymbols = (watchSyms + holdSyms + alertSyms + listOfNotNull(detailSym)).distinct()
-
-            val idxRes = marketRepo.fetchCoreIndices()
-            idxRes.onSuccess { list ->
-                if (list.isNotEmpty()) _indices.value = list
-            }
-
-            if (allSymbols.isNotEmpty()) {
-                val quotesRes = marketRepo.fetchBatchQuotes(allSymbols)
-                quotesRes.onSuccess { freshMap ->
+            val symbols = (watchSyms + holdSyms + alertSyms + listOfNotNull(detailSym)).distinct()
+            val api = serverApi
+            val reads = mutableListOf<ServerRead<*>>()
+            var error: Throwable? = null
+            api.fetchCoreIndices().onSuccess { read ->
+                reads += read
+                if (read.value.isNotEmpty()) _indices.value = read.value
+            }.onFailure { error = it }
+            for (batch in symbols.chunked(400)) {
+                api.fetchBatchQuotes(batch).onSuccess { read ->
+                    reads += read
+                    val freshMap = read.value
                     val oldMap = _quotesMap.value
-                    val dirs = mutableMapOf<String, Int>()
-                    for ((sym, q) in freshMap) {
-                        val prev = oldMap[sym]?.price
-                        dirs[sym] = when {
-                            prev == null || prev == q.price -> 0
-                            q.price > prev -> 1
-                            else -> -1
-                        }
+                    val directions = freshMap.mapValues { (symbol, quote) ->
+                        oldMap[symbol]?.let { quote.price.compareTo(it.price) } ?: 0
                     }
-                    _priceDirections.value = dirs
+                    _priceDirections.value = _priceDirections.value + directions
                     _quotesMap.value = oldMap + freshMap
-                    _marketError.value = null
-                    _lastSyncLabel.value = "更新 ${timeFormat.format(Date())}"
-
-                    // Keep StockDetail quote synchronized
-                    val currentDetailSym = _detailState.value.symbol
-                    if (currentDetailSym.isNotBlank()) {
-                        freshMap[currentDetailSym]?.let { dq ->
-                            _detailState.update { it.copy(quote = dq) }
-                        }
+                    freshMap[_detailState.value.symbol]?.let { quote ->
+                        _detailState.update { it.copy(quote = quote) }
                     }
-
-                    // Evaluate buy/sell alerts against fresh quotes
-                    val triggered = alertEngine.evaluate(
-                        quotes = _quotesMap.value,
-                        cachedIndicators = indicatorCache,
-                        fetchMissingTechnicals = false,
-                        tradingHoursOnly = preferences.value.tradingHoursOnlyAlerts
-                    )
-                    if (triggered.isNotEmpty()) {
-                        _triggeredBanner.value = triggered.first()
-                    }
-                }.onFailure { err ->
-                    _marketError.value = "行情请求异常：${err.localizedMessage ?: "网络不可用"}"
-                }
-            } else {
-                _lastSyncLabel.value = "更新 ${timeFormat.format(Date())}"
+                }.onFailure { error = it }
             }
-        } catch (e: CancellationException) {
-            throw e
+            _marketError.value = error?.let { "行情请求异常：${it.localizedMessage ?: "网络不可用"}" }
+            if (reads.isNotEmpty()) {
+                val stale = reads.filter { it.isStale }
+                val asOf = (stale.ifEmpty { reads }).minOf { it.asOf }
+                val prefix = if (stale.isEmpty()) "更新" else "缓存"
+                _lastSyncLabel.value = "$prefix ${timeFormat.format(Date(asOf))}"
+            }
         } finally {
             _isRefreshing.value = false
         }
     }
 
-    fun dismissTriggeredBanner() {
-        _triggeredBanner.value = null
+    private suspend fun refreshInbox() = inboxLock.withLock { refreshInboxLocked() }
+
+    private suspend fun refreshInboxLocked() {
+        val current = _inbox.value
+        serverResult { serverApi.getInbox() }.onSuccess { read ->
+            if (read.fromDeviceCache) {
+                val cached = if (current.page.items.isEmpty()) read.value else current.page
+                _inbox.value = current.copy(
+                    page = cached,
+                    error = "正在查看上次同步的消息",
+                )
+                return
+            }
+            serverResult {
+                read.value.refreshExpandedRange(current.page, current.canLoadOlder) { before ->
+                    serverApi.getInbox(before).value
+                }
+            }.onSuccess { refreshed ->
+                _inbox.value = current.copy(page = refreshed.page, canLoadOlder = refreshed.canLoadOlder, error = null)
+            }.onFailure {
+                _inbox.value = current.copy(error = "无法同步更早的消息，请重试")
+            }
+        }.onFailure {
+            _inbox.update { it.copy(error = "无法刷新消息，请重试") }
+        }
+    }
+
+    internal fun reloadInbox() = launchAccount { refreshInbox() }
+
+    internal fun loadOlderMessages() = launchAccount {
+        inboxLock.withLock {
+            val current = _inbox.value
+            if (!current.canLoadOlder) return@withLock
+            val before = current.page.items.lastOrNull()?.id ?: return@withLock
+            _inbox.update { it.copy(loadingOlder = true, error = null) }
+            serverResult { serverApi.getInbox(before) }.onSuccess { read ->
+                _inbox.update {
+                    it.copy(
+                        page = it.page.appendOlder(read.value),
+                        canLoadOlder = read.value.items.count { message -> message.id < before } == INBOX_PAGE_SIZE,
+                    )
+                }
+            }.onFailure {
+                _inbox.update { it.copy(error = "无法加载更早的消息，请重试") }
+            }
+            _inbox.update { it.copy(loadingOlder = false) }
+        }
+    }
+
+    internal fun openMessage(message: ServerMessage) {
+        if (message.readAt != null) return
+        changeInbox({
+            if (_inbox.value.page.items.any { it.id == message.id && it.readAt == null }) {
+                readMessage(message.id)
+            }
+        }) { it.id == message.id }
+    }
+
+    internal fun markMessagesRead(throughId: Long) =
+        changeInbox({ readAllMessages(throughId) }) { it.id <= throughId }
+
+    private fun changeInbox(
+        write: suspend ServerApi.() -> Unit,
+        markRead: ((ServerMessage) -> Boolean)? = null,
+    ) = launchAccount {
+        inboxLock.withLock {
+            serverResult { serverApi.write() }.onSuccess {
+                if (markRead != null) {
+                    val now = System.currentTimeMillis()
+                    _inbox.update { current ->
+                        val items = current.page.items
+                        val readCount = items.count { it.readAt == null && markRead(it) }
+                        current.copy(page = current.page.copy(
+                            items = items.map { if (it.readAt == null && markRead(it)) it.copy(readAt = now) else it },
+                            unreadCount = (current.page.unreadCount - readCount).coerceAtLeast(0),
+                        ))
+                    }
+                } else {
+                    _actionFeedbackMessage.value = "测试消息已发送到消息收件箱"
+                }
+                refreshInboxLocked()
+            }.onFailure { showServerError(it) }
+        }
+    }
+
+    private fun showServerError(error: Throwable) {
+        if (error is ServerResponseException && error.status == 401) return
+        _actionFeedbackMessage.value = error.localizedMessage?.let { "服务器操作失败：$it" } ?: "服务器操作失败"
     }
 
     fun dismissActionFeedback() {
@@ -367,17 +637,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSearching.value = false
             return
         }
-        searchJob = viewModelScope.launch {
+        searchJob = accountScope?.launch {
             delay(280L)
             _isSearching.value = true
-            marketRepo.searchStocks(query)
-                .onSuccess { _searchResults.value = it }
+            serverApi.searchStocks(query)
+                .onSuccess { _searchResults.value = it.value }
                 .onFailure { _searchResults.value = emptyList() }
             _isSearching.value = false
         }
     }
 
     fun clearSearch() {
+        searchJob?.cancel()
         _searchQuery.value = ""
         _searchResults.value = emptyList()
         _isSearching.value = false
@@ -389,31 +660,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadScreener(preset: ScreenerPreset = _screenerPreset.value) {
-        viewModelScope.launch {
+        screenerJob?.cancel()
+        screenerJob = accountScope?.launch {
             _isScreenerLoading.value = true
-            marketRepo.fetchMarketRank(preset)
-                .onSuccess { list ->
+            serverApi.fetchMarketRank(preset)
+                .onSuccess { read ->
+                    val list = read.value
                     _screenerQuotes.value = list
-                    // Also seed into quotesMap for instant detail rendering
-                    val merged = _quotesMap.value.toMutableMap()
-                    list.forEach { merged[it.symbol] = it }
-                    _quotesMap.value = merged
+                    _quotesMap.update { quotes ->
+                        if (read.isStale) list.associateBy { it.symbol } + quotes
+                        else quotes + list.associateBy { it.symbol }
+                    }
                 }
             _isScreenerLoading.value = false
         }
     }
 
     fun addToWatchlist(symbol: String, code: String, name: String, sector: String = "A股自选") {
-        viewModelScope.launch {
-            portfolioRepo.addToWatchlist(symbol, code, name, sector)
-            refreshMarketQuotes()
-            refreshAggregatedNews()
+        updateAccount(refreshMarket = true, refreshNews = true) {
+            saveWatchlist(WatchlistEntity(
+                symbol = AShareMarket.toSymbol(symbol),
+                code = code,
+                name = name,
+                market = AShareMarket.fromCode(code).name,
+                sector = sector,
+            ))
         }
     }
 
     fun removeFromWatchlist(symbol: String) {
-        viewModelScope.launch {
-            portfolioRepo.removeFromWatchlist(symbol)
+        updateAccount(refreshMarket = true, refreshNews = true) {
+            removeFromWatchlist(AShareMarket.toSymbol(symbol))
         }
     }
 
@@ -429,50 +706,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         notes: String = "",
         createAutoAlerts: Boolean = true,
     ) {
-        viewModelScope.launch {
-            val cleanSym = AShareMarket.toSymbol(symbol)
-            portfolioRepo.saveHolding(
-                id = id,
-                symbol = cleanSym,
-                code = code,
-                name = name,
-                shares = shares,
-                costPrice = costPrice,
-                targetTakeProfit = targetTakeProfit,
-                targetStopLoss = targetStopLoss,
-                notes = notes
+        updateAccount(refreshMarket = true, refreshNews = true, refreshBriefing = true) {
+            saveHolding(
+                HoldingEntity(id, AShareMarket.toSymbol(symbol), code, name, shares, costPrice,
+                    targetTakeProfit, targetStopLoss, notes),
+                createAutoAlerts,
             )
-            if (createAutoAlerts) {
-                if (targetTakeProfit != null && targetTakeProfit > 0.0) {
-                    portfolioRepo.saveAlertRule(
-                        symbol = cleanSym,
-                        code = code,
-                        name = name,
-                        alertType = AlertType.SELL_ABOVE,
-                        thresholdValue = targetTakeProfit
-                    )
-                }
-                if (targetStopLoss != null && targetStopLoss > 0.0) {
-                    portfolioRepo.saveAlertRule(
-                        symbol = cleanSym,
-                        code = code,
-                        name = name,
-                        alertType = AlertType.STOP_LOSS,
-                        thresholdValue = targetStopLoss
-                    )
-                }
-            }
-            refreshMarketQuotes()
-            refreshAggregatedNews()
-            syncPremarketCachedSnapshotIfLoaded()
         }
     }
 
     fun deleteHolding(id: Long) {
-        viewModelScope.launch {
-            portfolioRepo.deleteHolding(id)
-            syncPremarketCachedSnapshotIfLoaded()
-        }
+        updateAccount(refreshMarket = true, refreshNews = true, refreshBriefing = true) { deleteHolding(id) }
     }
 
     fun saveAlertRule(
@@ -484,118 +728,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         triggerOnce: Boolean = true,
         cooldownMinutes: Int = 30,
     ) {
-        viewModelScope.launch {
-            portfolioRepo.saveAlertRule(
-                symbol = symbol,
-                code = code,
-                name = name,
-                alertType = alertType,
-                thresholdValue = thresholdValue,
-                triggerOnce = triggerOnce,
-                cooldownMinutes = cooldownMinutes
-            )
-            refreshMarketQuotes()
+        updateAccount(refreshMarket = true) {
+            saveAlert(AlertRuleEntity(
+                symbol = AShareMarket.toSymbol(symbol), code = code, name = name,
+                alertType = alertType.name, thresholdValue = thresholdValue,
+                triggerOnce = triggerOnce, cooldownMinutes = cooldownMinutes,
+            ))
         }
     }
 
     fun createAlertsFromAiStrategy(advice: AiStrategyAdvice) {
-        viewModelScope.launch {
-            val cleanSym = AShareMarket.toSymbol(advice.symbol)
-            val code = AShareMarket.extractCode(cleanSym)
+        val symbol = AShareMarket.toSymbol(advice.symbol)
+        val code = AShareMarket.extractCode(symbol)
+        val levels = listOf(
+            AlertType.BUY_BELOW to advice.suggestedBuyPrice,
+            AlertType.SELL_ABOVE to advice.suggestedTakeProfitPrice,
+            AlertType.STOP_LOSS to advice.suggestedStopLossPrice,
+        )
+        updateAccount(refreshMarket = true) {
             var createdCount = 0
-
-            advice.suggestedBuyPrice?.takeIf { it > 0.0 }?.let { buyPrice ->
-                portfolioRepo.upsertAlertBySymbolAndType(
-                    symbol = cleanSym,
-                    code = code,
-                    name = advice.stockName,
-                    alertType = AlertType.BUY_BELOW,
-                    thresholdValue = buyPrice,
-                    triggerOnce = true
-                )
+            for ((type, price) in levels) {
+                if (price == null || price <= 0.0) continue
+                saveAlert(AlertRuleEntity(
+                    symbol = symbol, code = code, name = advice.stockName,
+                    alertType = type.name, thresholdValue = price, triggerOnce = true,
+                ), upsertBySymbolAndType = true)
                 createdCount++
             }
-            advice.suggestedTakeProfitPrice?.takeIf { it > 0.0 }?.let { tpPrice ->
-                portfolioRepo.upsertAlertBySymbolAndType(
-                    symbol = cleanSym,
-                    code = code,
-                    name = advice.stockName,
-                    alertType = AlertType.SELL_ABOVE,
-                    thresholdValue = tpPrice,
-                    triggerOnce = true
-                )
-                createdCount++
-            }
-            advice.suggestedStopLossPrice?.takeIf { it > 0.0 }?.let { slPrice ->
-                portfolioRepo.upsertAlertBySymbolAndType(
-                    symbol = cleanSym,
-                    code = code,
-                    name = advice.stockName,
-                    alertType = AlertType.STOP_LOSS,
-                    thresholdValue = slPrice,
-                    triggerOnce = true
-                )
-                createdCount++
-            }
-
             if (createdCount > 0) {
-                _actionFeedbackMessage.value =
-                    "已为 ${advice.stockName} 一键生成 $createdCount 条单次预警线（买点/止盈/止损），已在图表中标出"
+                _actionFeedbackMessage.value = "已为 ${advice.stockName} 生成 $createdCount 条单次预警线"
             }
         }
     }
 
     fun toggleAlertEnabled(id: Long, enabled: Boolean) {
-        viewModelScope.launch {
-            portfolioRepo.toggleAlertEnabled(id, enabled)
-        }
+        updateAccount { toggleAlert(id, enabled) }
     }
 
     fun deleteAlert(id: Long) {
-        viewModelScope.launch {
-            portfolioRepo.deleteAlert(id)
-        }
+        updateAccount { deleteAlert(id) }
     }
 
     fun clearAlertLogs() {
-        viewModelScope.launch {
-            portfolioRepo.clearAlertLogs()
-        }
+        updateAccount { clearAlertLogs() }
     }
 
-    fun sendTestPushNotification() {
-        viewModelScope.launch {
-            val sampleQuote = _quotesMap.value.values.firstOrNull()
-                ?: _indices.value.firstOrNull()
-            val sym = sampleQuote?.symbol ?: "sh600519"
-            val name = sampleQuote?.name ?: "贵州茅台"
-            val code = sampleQuote?.code ?: "600519"
-            val price = sampleQuote?.price ?: 1500.0
-            val msg = "测试推送：$name($code) 当前参考价 ¥${String.format(Locale.CHINA, "%.2f", price)}，预警监控通道工作正常。"
-            portfolioRepo.recordAlertTrigger(
-                alertId = 0L,
-                symbol = sym,
-                name = name,
-                alertType = AlertType.BUY_BELOW,
-                triggerPrice = price,
-                message = msg
-            )
-            NotificationHelper.postStockAlert(
-                context = getApplication(),
-                notificationId = (System.currentTimeMillis() % 100000).toInt(),
-                symbol = sym,
-                title = "系统推送测试 · $name",
-                message = msg
-            )
-            _triggeredBanner.value = TriggeredAlertEvent(
-                alertId = 0L,
-                symbol = sym,
-                name = name,
-                alertType = AlertType.BUY_BELOW,
-                title = "系统推送测试 · $name",
-                message = msg,
-                price = price
-            )
+    fun sendTestMessage() = changeInbox(write = { sendTestMessage() })
+
+    private fun updateAccount(
+        refreshMarket: Boolean = false,
+        refreshNews: Boolean = false,
+        refreshBriefing: Boolean = false,
+        write: suspend ServerApi.() -> Unit,
+    ) = launchAccount {
+        val saved = stateLock.withLock {
+            val result = serverResult { serverApi.write() }
+            result.onFailure(::showServerError)
+            refreshAccountLocked()
+            result.isSuccess
+        }
+        if (saved) {
+            if (refreshNews) refreshAggregatedNews()
+            if (refreshBriefing && _premarketState.value.snapshot != null) openPremarketBriefing()
+            if (refreshMarket) refreshMarketQuotes()
         }
     }
 
@@ -604,13 +799,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAggregatedNews() {
-        viewModelScope.launch {
+        newsJob?.cancel()
+        newsJob = accountScope?.launch {
             _isNewsLoading.value = true
-            val holdList = portfolioRepo.getHoldingsOnce().map { Triple(it.symbol, it.code, it.name) }
-            val watchList = portfolioRepo.getWatchlistOnce().map { Triple(it.symbol, it.code, it.name) }
-            val combined = (holdList + watchList).distinctBy { it.first }
-            marketRepo.fetchNewsForStocks(combined)
-                .onSuccess { list ->
+            serverApi.fetchNews()
+                .onSuccess { read ->
+                    val list = read.value
                     _newsItems.value = list
                     generateBriefing(list)
                 }
@@ -618,18 +812,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun generateBriefing(news: List<StockNewsItem>) {
-        viewModelScope.launch {
-            _portfolioBriefing.value = AsyncUiState.Loading
-            aiRepo.generatePortfolioBriefing(
-                holdings = holdingsWithQuotes.value,
-                watchlistQuotes = _quotesMap.value.values.toList(),
-                recentNews = news
-            ).onSuccess { briefing ->
-                _portfolioBriefing.value = AsyncUiState.Success(briefing)
-            }.onFailure { err ->
-                _portfolioBriefing.value = AsyncUiState.Error(err.localizedMessage ?: "早报生成失败")
-            }
+    private suspend fun generateBriefing(news: List<StockNewsItem>) {
+        _portfolioBriefing.value = AsyncUiState.Loading
+        aiRepo.generatePortfolioBriefing(
+            holdings = holdingsWithQuotes.value,
+            watchlistQuotes = _quotesMap.value.values.toList(),
+            recentNews = news
+        ).onSuccess { briefing ->
+            _portfolioBriefing.value = AsyncUiState.Success(briefing)
+        }.onFailure { err ->
+            _portfolioBriefing.value = AsyncUiState.Error(err.localizedMessage ?: "早报生成失败")
         }
     }
 
@@ -645,23 +837,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isNewsLoading = true,
             aiStrategyState = AsyncUiState.Idle
         )
-        loadDetailData(cleanSym, KlinePeriod.DAY, alsoLoadNews = true)
+        loadDetailData(cleanSym, KlinePeriod.DAY)
+        detailNewsJob?.cancel()
+        detailNewsJob = accountScope?.launch {
+            val name = cachedQuote?.name ?: fallbackName
+            serverApi.fetchNews(cleanSym, name.takeIf { it.isNotBlank() })
+                .onSuccess { read ->
+                    _detailState.update { it.copy(stockNews = read.value) }
+                }
+            _detailState.update { it.copy(isNewsLoading = false) }
+        }
     }
 
     fun changeDetailPeriod(period: KlinePeriod) {
         val sym = _detailState.value.symbol
         if (sym.isBlank()) return
-        _detailState.update { it.copy(period = period, isChartLoading = true, chartError = null) }
-        loadDetailData(sym, period, alsoLoadNews = false)
+        _detailState.update { it.copy(period = period, isChartLoading = true, chartError = null, chartCacheLabel = null) }
+        loadDetailData(sym, period)
     }
 
-    private fun loadDetailData(symbol: String, period: KlinePeriod, alsoLoadNews: Boolean) {
+    private fun loadDetailData(symbol: String, period: KlinePeriod) {
         detailLoadJob?.cancel()
-        detailLoadJob = viewModelScope.launch {
+        detailLoadJob = accountScope?.launch {
             // Ensure quote is fresh
             if (_detailState.value.quote == null) {
-                marketRepo.fetchBatchQuotes(listOf(symbol)).onSuccess { map ->
-                    map[symbol]?.let { q ->
+                serverApi.fetchBatchQuotes(listOf(symbol)).onSuccess { read ->
+                    read.value[symbol]?.let { q ->
                         _quotesMap.update { it + (symbol to q) }
                         _detailState.update { it.copy(quote = q, fallbackName = q.name) }
                     }
@@ -669,12 +870,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (period == KlinePeriod.MINUTE) {
-                marketRepo.fetchMinuteChart(symbol)
-                    .onSuccess { pts ->
+                serverApi.fetchMinuteChart(symbol)
+                    .onSuccess { read ->
+                        val pts = read.value
                         _detailState.update {
                             it.copy(
                                 minutePoints = pts,
                                 isChartLoading = false,
+                                chartCacheLabel = cacheLabel(read),
                                 chartError = if (pts.isEmpty()) "暂无分时数据（非交易时段或接口限流）" else null
                             )
                         }
@@ -685,17 +888,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
             } else {
-                marketRepo.fetchKline(symbol, period, 90)
-                    .onSuccess { bars ->
+                serverApi.fetchKline(symbol, period, 90)
+                    .onSuccess { read ->
+                        val bars = read.value
                         val indicators = TechnicalIndicatorCalculator.calculateIndicators(bars)
-                        if (period == KlinePeriod.DAY) {
-                            indicatorCache[symbol] = indicators
-                        }
                         _detailState.update {
                             it.copy(
                                 klineBars = bars,
                                 indicators = indicators,
                                 isChartLoading = false,
+                                chartCacheLabel = cacheLabel(read),
                                 chartError = if (bars.isEmpty()) "暂无K线数据" else null
                             )
                         }
@@ -707,26 +909,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
             }
 
-            if (alsoLoadNews) {
-                val stockName = _detailState.value.quote?.name ?: _detailState.value.fallbackName
-                marketRepo.fetchSingleStockNews(symbol, stockName)
-                    .onSuccess { news ->
-                        _detailState.update { it.copy(stockNews = news, isNewsLoading = false) }
-                    }
-                    .onFailure {
-                        _detailState.update { it.copy(isNewsLoading = false) }
-                    }
-            }
         }
     }
 
     fun generateDetailAiStrategy() {
         val state = _detailState.value
         val quote = state.quote ?: return
-        viewModelScope.launch {
+        launchAccount {
             _detailState.update { it.copy(aiStrategyState = AsyncUiState.Loading) }
             val indicators = state.indicators ?: run {
-                val daily = marketRepo.fetchKline(quote.symbol, KlinePeriod.DAY, 60).getOrDefault(emptyList())
+                val daily = serverApi.fetchKline(quote.symbol, KlinePeriod.DAY, 60).getOrNull()?.value.orEmpty()
                 TechnicalIndicatorCalculator.calculateIndicators(daily)
             }
             val holding = holdingsWithQuotes.value.firstOrNull { it.symbol == quote.symbol }
@@ -754,141 +946,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBackgroundPushEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setBackgroundPushEnabled(enabled)
-            AlertCheckWorker.scheduleOrUpdate(getApplication(), enabled)
-        }
+        updateAccount { updateSetting("backgroundPushEnabled", enabled) }
     }
 
     fun setTradingHoursOnlyAlerts(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setTradingHoursOnlyAlerts(enabled) }
+        updateAccount { updateSetting("tradingHoursOnlyAlerts", enabled) }
     }
 
     fun setPremarketBriefingNotifyEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setPremarketBriefingNotifyEnabled(enabled)
-            PremarketBriefingWorker.scheduleOrUpdate(getApplication(), enabled)
-            _premarketState.update {
-                it.copy(
-                    lastNotificationHint = if (enabled) {
-                        "已开启盘前简报通知（仅交易日 07:30–09:30 检查官方新事件，每日最多 1 条）"
-                    } else {
-                        "已关闭盘前简报后台通知"
-                    }
-                )
-            }
-        }
+        updateAccount { updateSetting("premarketBriefingNotifyEnabled", enabled) }
     }
 
-    // --- Premarket Risk Briefing Actions ---
+    fun openPremarketBriefing() = loadPremarketBriefing(refresh = false)
 
-    private suspend fun syncPremarketCachedSnapshotIfLoaded() {
-        if (!hasInitializedPremarketSession && _premarketState.value.snapshot == null) return
-        val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull() ?: return
-        _premarketState.update { it.copy(snapshot = cached) }
-    }
+    fun refreshPremarketBriefing(forceCatalogRefresh: Boolean = false) =
+        loadPremarketBriefing(refresh = true, forceCatalogRefresh = forceCatalogRefresh)
 
-    fun openPremarketBriefing() {
-        viewModelScope.launch {
-            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
-            if (cached != null) {
-                _premarketState.update {
-                    it.copy(
-                        snapshot = cached,
-                        isLoading = false,
-                        errorMessage = null
-                    )
-                }
-            }
-            if (!hasInitializedPremarketSession) {
-                hasInitializedPremarketSession = true
-                refreshPremarketBriefing(forceCatalogRefresh = false)
-            }
-        }
-    }
-
-    fun refreshPremarketBriefing(forceCatalogRefresh: Boolean = false) {
+    private fun loadPremarketBriefing(refresh: Boolean, forceCatalogRefresh: Boolean = false) {
         premarketRefreshJob?.cancel()
         val reqSeq = ++premarketRefreshSeq
-        premarketRefreshJob = viewModelScope.launch {
-            val hasSnapshot = _premarketState.value.snapshot != null
+        premarketRefreshJob = accountScope?.launch {
             _premarketState.update {
-                it.copy(
-                    isLoading = !hasSnapshot,
-                    isRefreshing = true,
-                    errorMessage = null
-                )
+                it.copy(isLoading = it.snapshot == null, isRefreshing = refresh, errorMessage = null)
             }
-            runCatching {
-                premarketRepo.refreshBriefing(forceCatalogRefresh = forceCatalogRefresh)
-            }.onSuccess { result ->
-                if (reqSeq != premarketRefreshSeq) return@launch
-                _premarketState.update {
-                    it.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = null,
-                        snapshot = result.snapshot
-                    )
-                }
-
-                val notifyEnabled = preferences.value.premarketBriefingNotifyEnabled
-                val canPost = NotificationHelper.canPostPremarketBriefing(getApplication())
-                val latestHoldings = premarketRepo.getCurrentHoldingsConfig()
-                val notifyOutcome = runCatching {
-                    premarketRepo.maybeNotifyInBriefingWindow(
-                        freshOfficialEvents = result.freshOfficialEvents,
-                        holdings = latestHoldings,
-                        notifyEnabled = notifyEnabled,
-                        hasPermission = canPost
-                    ) { title, message ->
-                        NotificationHelper.postPremarketBriefing(getApplication(), title, message)
+            coroutineScope {
+                val snapshotJob = launch {
+                    serverResult {
+                        if (refresh) serverApi.refreshBriefing(forceCatalogRefresh) else serverApi.getBriefing()
+                    }.onSuccess { response ->
+                        if (reqSeq == premarketRefreshSeq) {
+                            _premarketState.update {
+                                it.copy(
+                                    snapshot = response.value,
+                                    errorMessage = if (response.fromDeviceCache) "离线数据 · 正在查看上次同步的简报" else null,
+                                )
+                            }
+                        }
+                    }.onFailure { error ->
+                        if (reqSeq == premarketRefreshSeq) {
+                            _premarketState.update { it.copy(errorMessage = error.localizedMessage ?: "盘前简报加载失败") }
+                        }
                     }
-                }.getOrNull()
-
-                if (reqSeq != premarketRefreshSeq) return@launch
-                val hint = when (notifyOutcome) {
-                    is BriefingNotificationResult.Sent -> "已发送今日盘前简报通知（${notifyOutcome.beijingDate}）"
-                    BriefingNotificationResult.PermissionDenied -> "检测到匹配官方新事件，但系统通知或盘前简报渠道未开启"
-                    BriefingNotificationResult.DeliveryFailed -> "检测到匹配官方新事件，但通知发送失败（已保留今日通知配额）"
-                    else -> _premarketState.value.lastNotificationHint
                 }
-                _premarketState.update { it.copy(lastNotificationHint = hint) }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                if (reqSeq != premarketRefreshSeq) return@launch
-                _premarketState.update {
-                    it.copy(
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = err.localizedMessage ?: "盘前简报刷新失败，请重试"
-                    )
+                launch {
+                    if (refresh) snapshotJob.join()
+                    serverResult { serverApi.getIndustryCatalog() }.onSuccess { catalog ->
+                        if (reqSeq == premarketRefreshSeq) {
+                            _premarketState.update { it.copy(industryCatalog = catalog.value) }
+                        }
+                    }
                 }
             }
+            _premarketState.update { it.copy(isLoading = false, isRefreshing = false) }
         }
     }
 
     fun setHoldingPremarketIndustry(symbol: String, bkCode: String?, industryName: String?) {
-        viewModelScope.launch {
-            premarketRepo.setHoldingPrimaryIndustry(symbol, bkCode, industryName)
-            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
-            if (cached != null) {
-                _premarketState.update { it.copy(snapshot = cached) }
-            }
-            if (!bkCode.isNullOrBlank()) {
-                refreshPremarketBriefing(forceCatalogRefresh = false)
-            }
-        }
+        changeBriefing { setHoldingIndustry(symbol, bkCode, industryName) }
     }
 
     fun toggleHoldingPremarketTheme(symbol: String, theme: MacroTheme) {
-        viewModelScope.launch {
-            premarketRepo.toggleHoldingTheme(symbol, theme)
-            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
-            if (cached != null) {
-                _premarketState.update { it.copy(snapshot = cached) }
-            }
-        }
+        changeBriefing { toggleHoldingTheme(symbol, theme) }
     }
 
     fun clearManualBriefingEventError() {
@@ -901,39 +1019,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         httpsUrl: String,
         themes: Set<MacroTheme>,
         onSuccess: () -> Unit,
-    ) {
-        viewModelScope.launch {
-            premarketRepo.addManualEvent(
-                title = title,
-                dateIso = dateIso,
-                httpsUrl = httpsUrl,
-                themes = themes
-            ).onSuccess {
-                val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
-                _premarketState.update {
-                    it.copy(
-                        snapshot = cached ?: it.snapshot,
-                        manualEventError = null
-                    )
-                }
-                _actionFeedbackMessage.value = "已保存手动事件（仅在简报内展示，不纳入通知推送）"
+    ) = launchAccount {
+        serverResult { serverApi.addManualEvent(title, dateIso, httpsUrl, themes) }
+            .onSuccess {
+                clearManualBriefingEventError()
+                _actionFeedbackMessage.value = "已保存手动事件"
                 onSuccess()
-            }.onFailure { err ->
-                _premarketState.update {
-                    it.copy(manualEventError = err.localizedMessage ?: "保存失败，请检查输入")
+                openPremarketBriefing()
+            }.onFailure { error ->
+                if (error !is ServerResponseException || error.status != 401) {
+                    _premarketState.update { it.copy(manualEventError = error.localizedMessage ?: "保存失败，请检查输入") }
                 }
             }
-        }
     }
 
     fun deleteManualBriefingEvent(dedupeKey: String) {
-        viewModelScope.launch {
-            premarketRepo.deleteManualEvent(dedupeKey)
-            val cached = runCatching { premarketRepo.loadCachedSnapshot() }.getOrNull()
-            if (cached != null) {
-                _premarketState.update { it.copy(snapshot = cached) }
-            }
-        }
+        changeBriefing { deleteManualEvent(dedupeKey) }
+    }
+
+    private fun changeBriefing(write: suspend ServerApi.() -> Unit) = launchAccount {
+        serverResult { serverApi.write() }.onSuccess { openPremarketBriefing() }.onFailure(::showServerError)
     }
 
     // --- Isolated Historical Replay State (never reads/writes alerts or holdings) ---
@@ -976,16 +1081,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadReplayBars(symbol: String, reqSeq: Long) {
-        replayLoadJob = viewModelScope.launch {
-            val result = marketRepo.fetchReplayForwardDailyKline(symbol)
+        replayLoadJob = accountScope?.launch {
+            val result = serverApi.fetchReplayForwardDailyKline(symbol)
             // Discard stale async results if symbol changed, restarted, or left replay
             if (reqSeq != replayRequestSeq || _replayState.value.symbol != symbol) return@launch
-            result.onSuccess { dataset ->
+            result.onSuccess { read ->
                 _replayState.update {
                     it.copy(
                         isLoading = false,
                         errorMessage = null,
-                        dataset = dataset,
+                        dataset = read.value,
+                        cacheLabel = cacheLabel(read),
                         session = null,
                         setupErrorMessage = null
                     )
@@ -1048,4 +1154,5 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         replayRequestSeq++
         _replayState.value = ReplayUiState()
     }
+
 }

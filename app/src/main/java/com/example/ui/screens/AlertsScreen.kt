@@ -84,9 +84,7 @@ fun AlertsScreen(
     alertLogs: List<AlertLogEntity>,
     quotesMap: Map<String, StockQuote>,
     availableChoices: List<StockChoice>,
-    hasNotificationPermission: Boolean,
     tradingHoursOnlyAlerts: Boolean = true,
-    onRequestNotificationPermission: () -> Unit,
     onSaveAlert: (
         symbol: String,
         code: String,
@@ -98,7 +96,7 @@ fun AlertsScreen(
     onToggleAlert: (id: Long, enabled: Boolean) -> Unit,
     onDeleteAlert: (id: Long) -> Unit,
     onClearLogs: () -> Unit,
-    onSendTestPush: () -> Unit,
+    onSendTestMessage: () -> Unit,
     onOpenStockDetail: (symbol: String, name: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -110,7 +108,7 @@ fun AlertsScreen(
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // 1. Compact Header + Action Buttons + Permission Strip
+        // 1. Compact Header + Action Buttons
         Surface(
             color = TerminalSlate,
             modifier = Modifier.fillMaxWidth()
@@ -146,7 +144,7 @@ fun AlertsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
-                            onClick = onSendTestPush,
+                            onClick = onSendTestMessage,
                             border = BorderStroke(1.dp, CyanSignal.copy(alpha = 0.6f)),
                             shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -154,7 +152,7 @@ fun AlertsScreen(
                                 .heightIn(min = 36.dp)
                                 .testTag("test_push_button")
                         ) {
-                            Text("测试推送", style = MaterialTheme.typography.bodySmall, color = CyanSignal)
+                            Text("测试消息", style = MaterialTheme.typography.bodySmall, color = CyanSignal)
                         }
                         Button(
                             onClick = { showCreateDialog = true },
@@ -176,41 +174,6 @@ fun AlertsScreen(
                     }
                 }
 
-                if (!hasNotificationPermission) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = TerminalAmberDim,
-                        border = BorderStroke(0.5.dp, TerminalAmber.copy(alpha = 0.5f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "未开启系统通知权限，触发买卖点时将无法弹窗推送",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = TerminalAmber,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = onRequestNotificationPermission,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = TerminalAmber,
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(6.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 32.dp)
-                            ) {
-                                Text("授权", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -399,7 +362,7 @@ fun AlertsScreen(
                         Text("暂无触发记录", style = MaterialTheme.typography.titleSmall)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "当自选股或持仓触发提醒条件时，推送记录将保留在此处。",
+                            "服务器触发的提醒将记录在此处。",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             textAlign = TextAlign.Center
@@ -418,7 +381,7 @@ fun AlertsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "最近推送记录",
+                                text = "最近触发记录",
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                 color = TextMuted
                             )

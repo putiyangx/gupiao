@@ -348,6 +348,9 @@ fun StockDetailScreen(
                         state.chartError?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = TextMuted)
                         }
+                        state.chartCacheLabel?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = TerminalAmber)
+                        }
 
                         // Compact 3-button Action Row
                         Row(

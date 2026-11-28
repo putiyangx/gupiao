@@ -78,6 +78,7 @@ data class StockQuote(
     val ask1VolumeLots: Long,
     val timestampLabel: String,
     val isIndex: Boolean = false,
+    val observedAtMillis: Long? = null,
 )
 
 data class StockSearchResult(

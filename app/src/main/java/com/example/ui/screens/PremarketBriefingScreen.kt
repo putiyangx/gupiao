@@ -63,7 +63,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,11 +118,9 @@ import java.util.Locale
 fun PremarketBriefingScreen(
     state: PremarketBriefingUiState,
     notifyEnabled: Boolean,
-    hasNotificationPermission: Boolean,
     onBack: () -> Unit,
     onRefresh: (forceCatalogRefresh: Boolean) -> Unit,
     onToggleNotifyEnabled: (Boolean) -> Unit,
-    onRequestNotificationPermission: () -> Unit,
     onSelectHoldingIndustry: (symbol: String, bkCode: String?, industryName: String?) -> Unit,
     onToggleHoldingTheme: (symbol: String, theme: MacroTheme) -> Unit,
     onAddManualEvent: (title: String, dateIso: String, httpsUrl: String, themes: Set<MacroTheme>, onSuccess: () -> Unit) -> Unit,
@@ -136,16 +133,8 @@ fun PremarketBriefingScreen(
     val context = LocalContext.current
     var industryPickerTarget by remember { mutableStateOf<HoldingBriefingConfig?>(null) }
     var showAddManualDialog by remember { mutableStateOf(false) }
-    var pendingEnableNotifyAfterPerm by remember { mutableStateOf(false) }
     var showSourceStatuses by rememberSaveable { mutableStateOf(false) }
     var showUnmatchedEvents by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(hasNotificationPermission, pendingEnableNotifyAfterPerm) {
-        if (pendingEnableNotifyAfterPerm && hasNotificationPermission) {
-            pendingEnableNotifyAfterPerm = false
-            onToggleNotifyEnabled(true)
-        }
-    }
 
     val openExternalHttpsUrl: (String) -> Unit = { url ->
         if (url.lowercase(Locale.US).startsWith("https://")) {
@@ -312,24 +301,9 @@ fun PremarketBriefingScreen(
                             BriefingControlAndStatusCard(
                                 snapshot = snapshot,
                                 errorMessage = state.errorMessage,
-                                lastNotificationHint = state.lastNotificationHint,
                                 notifyEnabled = notifyEnabled,
-                                hasNotificationPermission = hasNotificationPermission,
                                 showSourceStatuses = showSourceStatuses,
-                                onToggleNotify = { checked ->
-                                    if (checked) {
-                                        if (hasNotificationPermission) {
-                                            onToggleNotifyEnabled(true)
-                                        } else {
-                                            pendingEnableNotifyAfterPerm = true
-                                            onRequestNotificationPermission()
-                                        }
-                                    } else {
-                                        pendingEnableNotifyAfterPerm = false
-                                        onToggleNotifyEnabled(false)
-                                    }
-                                },
-                                onRequestPermission = onRequestNotificationPermission,
+                                onToggleNotify = onToggleNotifyEnabled,
                                 onToggleSourceStatuses = { showSourceStatuses = !showSourceStatuses },
                                 onRetry = { onRefresh(false) }
                             )
@@ -553,12 +527,9 @@ fun PremarketBriefingScreen(
 private fun BriefingControlAndStatusCard(
     snapshot: PremarketBriefingSnapshot,
     errorMessage: String?,
-    lastNotificationHint: String?,
     notifyEnabled: Boolean,
-    hasNotificationPermission: Boolean,
     showSourceStatuses: Boolean,
     onToggleNotify: (Boolean) -> Unit,
-    onRequestPermission: () -> Unit,
     onToggleSourceStatuses: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -597,12 +568,12 @@ private fun BriefingControlAndStatusCard(
                     )
                     Column {
                         Text(
-                            text = "盘前简报通知（工作日 07:30–09:30）",
+                            text = "服务器盘前简报消息（工作日 07:30–09:30）",
                             style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary
                         )
                         Text(
-                            text = "默认关闭；仅推送匹配当前持仓主题的 72 小时内官方新事件，每日最多 1 条（不含手动记录）。",
+                            text = "匹配持仓主题的 72 小时内官方新事件将进入消息中心，每日最多 1 条。",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                             color = TextSecondary
                         )
@@ -617,43 +588,6 @@ private fun BriefingControlAndStatusCard(
                         checkedTrackColor = TerminalAmber
                     ),
                     modifier = Modifier.testTag("toggle_premarket_notify")
-                )
-            }
-
-            if (!hasNotificationPermission) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = TerminalAmberDim,
-                    border = BorderStroke(0.5.dp, TerminalAmber.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "系统通知权限未开启，开启通知前需先授权",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                            color = TerminalAmber,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = onRequestPermission,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.testTag("request_briefing_notif_permission")
-                        ) {
-                            Text("去授权", color = TerminalAmber, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            if (!lastNotificationHint.isNullOrBlank()) {
-                Text(
-                    text = lastNotificationHint,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = CyanSignal
                 )
             }
 
@@ -1419,9 +1353,9 @@ private fun OverseasObservationCard(obs: OverseasQuoteObservation) {
                 )
             }
 
-            if (!obs.statusDetail.isNullOrBlank()) {
+            obs.statusDetail?.takeIf(String::isNotBlank)?.let { detail ->
                 Text(
-                    text = obs.statusDetail,
+                    text = detail,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = TerminalAmber
                 )
@@ -1484,9 +1418,9 @@ private fun TreasuryYieldCard(obs: TreasuryYieldObservation) {
                 )
             }
 
-            if (!obs.statusDetail.isNullOrBlank()) {
+            obs.statusDetail?.takeIf(String::isNotBlank)?.let { detail ->
                 Text(
-                    text = obs.statusDetail,
+                    text = detail,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = TerminalAmber
                 )

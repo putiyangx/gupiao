@@ -16,3 +16,7 @@
 local.properties
 .env
 debug.keystore
+/secrets/
+/backups/
+/server.env
+/terminal-*.sqlite

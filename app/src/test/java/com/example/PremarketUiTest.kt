@@ -221,11 +221,9 @@ class PremarketUiTest {
                         )
                     ),
                     notifyEnabled = false,
-                    hasNotificationPermission = true,
                     onBack = {},
                     onRefresh = {},
                     onToggleNotifyEnabled = { notifyToggleValue = it },
-                    onRequestNotificationPermission = {},
                     onSelectHoldingIndustry = { _, bk, _ -> selectedIndustry = "sh688981" to bk },
                     onToggleHoldingTheme = { _, theme -> toggledTheme = theme },
                     onAddManualEvent = { title, _, _, _, onSuccess ->
@@ -280,11 +278,9 @@ class PremarketUiTest {
                         industryCatalog = emptyList()
                     ),
                     notifyEnabled = false,
-                    hasNotificationPermission = false,
                     onBack = {},
                     onRefresh = {},
                     onToggleNotifyEnabled = {},
-                    onRequestNotificationPermission = {},
                     onSelectHoldingIndustry = { _, _, _ -> },
                     onToggleHoldingTheme = { _, _ -> },
                     onAddManualEvent = { _, _, _, _, _ -> },
@@ -294,7 +290,8 @@ class PremarketUiTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("request_briefing_notif_permission").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("toggle_premarket_notify").assertIsDisplayed()
+        composeTestRule.onNodeWithText("服务器盘前简报消息（工作日 07:30–09:30）").assertIsDisplayed()
         composeTestRule.onNodeWithTag("premarket_briefing_list")
             .performScrollToNode(hasTestTag("premarket_benchmark_summary"))
         composeTestRule.onNodeWithText("上证近5日 缺失").assertIsDisplayed()

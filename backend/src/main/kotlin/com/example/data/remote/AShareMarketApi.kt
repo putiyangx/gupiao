@@ -1,6 +1,5 @@
 package com.example.data.remote
 
-import android.util.Log
 import com.example.domain.indicators.TechnicalIndicatorCalculator
 import com.example.domain.model.AShareMarket
 import com.example.domain.model.KlineBar
@@ -12,16 +11,24 @@ import com.example.domain.model.StockNewsItem
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockSearchResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.Charset
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.logging.Logger
 
-class AShareMarketApi {
+class AShareMarketApi(private val reportUnavailable: Boolean = false) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -31,7 +38,9 @@ class AShareMarketApi {
 
     private val gbkCharset: Charset = runCatching { Charset.forName("GBK") }.getOrDefault(Charsets.UTF_8)
 
-    suspend fun fetchQuotes(symbols: List<String>, indexSymbols: Set<String> = emptySet()): Map<String, StockQuote> =
+    suspend fun fetchQuotes(
+        symbols: List<String>, indexSymbols: Set<String> = emptySet(), allowSingleFallback: Boolean = true,
+    ): Map<String, StockQuote> =
         withContext(Dispatchers.IO) {
             val distinct = symbols.map { AShareMarket.toSymbol(it) }.distinct()
             if (distinct.isEmpty()) return@withContext emptyMap()
@@ -56,25 +65,30 @@ class AShareMarketApi {
                     }
                 }
             }.onFailure { e ->
-                Log.w(TAG, "Tencent batch quote failed: ${e.message}")
+                logger.warning("Tencent batch quote failed: ${e.message}")
             }
 
             // 2. Fallback per missing symbol via Eastmoney push2
-            val missing = distinct.filter { !result.containsKey(it) }
-            for (sym in missing) {
-                runCatching {
-                    fetchEastmoneySingleQuote(sym, sym in indexSymbols)?.let { quote ->
-                        result[sym] = quote
+            if (allowSingleFallback) {
+                val missing = distinct.filterNot(result::containsKey)
+                for (group in missing.chunked(4)) {
+                    val fallback = coroutineScope {
+                        group.map { sym ->
+                            async {
+                                runCatching { fetchEastmoneySingleQuote(sym, sym in indexSymbols) }
+                                    .onFailure { logger.warning("Eastmoney fallback failed for $sym: ${it.message}") }
+                                    .getOrNull()
+                            }
+                        }.awaitAll()
                     }
-                }.onFailure { e ->
-                    Log.w(TAG, "Eastmoney fallback failed for $sym: ${e.message}")
+                    fallback.filterNotNull().forEach { result[it.symbol] = it }
                 }
             }
 
             result
         }
 
-    private fun parseTencentQuotes(rawText: String, indexSymbols: Set<String>): List<StockQuote> {
+    internal fun parseTencentQuotes(rawText: String, indexSymbols: Set<String>): List<StockQuote> {
         val list = mutableListOf<StockQuote>()
         val lines = rawText.split(";")
         for (line in lines) {
@@ -138,7 +152,8 @@ class AShareMarketApi {
                     ask1Price = ask1,
                     ask1VolumeLots = ask1Vol,
                     timestampLabel = formattedTime,
-                    isIndex = symbol in indexSymbols
+                    isIndex = symbol in indexSymbols,
+                    observedAtMillis = if (price > 0) parseTencentQuoteTime(rawTime) else null
                 )
             )
         }
@@ -422,7 +437,7 @@ class AShareMarketApi {
         if (trimmed.isBlank()) return@withContext emptyList()
 
         val results = mutableListOf<StockSearchResult>()
-        runCatching {
+        val suggestion = runCatching {
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val url = "https://searchapi.eastmoney.com/api/suggest/get?input=$encoded&type=14&count=20"
             val request = Request.Builder()
@@ -431,8 +446,10 @@ class AShareMarketApi {
                 .header("User-Agent", USER_AGENT)
                 .build()
             client.newCall(request).execute().use { response ->
+                if (reportUnavailable && !response.isSuccessful) throw IOException("证券搜索 HTTP ${response.code}")
                 if (response.isSuccessful) {
                     val json = JSONObject(response.body?.string().orEmpty())
+                    if (reportUnavailable && !json.has("QuotationCodeTable")) throw IOException("证券搜索响应无效")
                     val arr = json.optJSONObject("QuotationCodeTable")?.optJSONArray("Data") ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
@@ -457,7 +474,7 @@ class AShareMarketApi {
                 }
             }
         }.onFailure { e ->
-            Log.w(TAG, "Eastmoney search failed: ${e.message}")
+            logger.warning("Eastmoney search failed: ${e.message}")
         }
 
         // Exact 6-digit code fallback via quote lookup if search suggestion missed
@@ -476,6 +493,7 @@ class AShareMarketApi {
                 )
             }
         }
+        if (reportUnavailable && results.isEmpty()) suggestion.getOrThrow()
         results.distinctBy { it.symbol }
     }
 
@@ -546,6 +564,7 @@ class AShareMarketApi {
     suspend fun fetchStockNews(symbol: String, code: String, stockName: String): List<StockNewsItem> =
         withContext(Dispatchers.IO) {
             val items = mutableListOf<StockNewsItem>()
+            var successfulSources = 0
 
             // 1. Official A-share listed company announcements (Eastmoney)
             runCatching {
@@ -560,6 +579,8 @@ class AShareMarketApi {
                     if (response.isSuccessful) {
                         val raw = stripJsonp(response.body?.string().orEmpty())
                         val json = JSONObject(raw)
+                        if (reportUnavailable && json.optJSONObject("data") == null) throw IOException("公司公告响应无效")
+                        successfulSources++
                         val list = json.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
                         for (i in 0 until list.length()) {
                             val obj = list.optJSONObject(i) ?: continue
@@ -591,7 +612,7 @@ class AShareMarketApi {
                     }
                 }
             }.onFailure { e ->
-                Log.w(TAG, "Eastmoney announcement fetch failed for $code: ${e.message}")
+                logger.warning("Eastmoney announcement fetch failed for $code: ${e.message}")
             }
 
             // 2. Financial news & notice search fallback/supplement
@@ -608,6 +629,8 @@ class AShareMarketApi {
                     client.newCall(request).execute().use { response ->
                         if (response.isSuccessful) {
                             val json = JSONObject(response.body?.string().orEmpty())
+                            if (reportUnavailable && !json.has("Data")) throw IOException("财经资讯响应无效")
+                            successfulSources++
                             val arr = json.optJSONArray("Data") ?: JSONArray()
                             for (i in 0 until arr.length()) {
                                 val obj = arr.optJSONObject(i) ?: continue
@@ -639,10 +662,11 @@ class AShareMarketApi {
                         }
                     }
                 }.onFailure { e ->
-                    Log.w(TAG, "Eastmoney news search failed for $stockName: ${e.message}")
+                    logger.warning("Eastmoney news search failed for $stockName: ${e.message}")
                 }
             }
 
+            if (reportUnavailable && successfulSources == 0) throw IOException("新闻及公告来源不可用")
             items.sortedByDescending { it.publishTime }
         }
 
@@ -674,7 +698,19 @@ class AShareMarketApi {
     }
 
     companion object {
-        private const val TAG = "AShareMarketApi"
+        private val logger = Logger.getLogger(AShareMarketApi::class.java.name)
+        private val shanghai = TimeZone.getTimeZone("Asia/Shanghai")
+        private val quoteTimePattern = Regex("[0-9]{14}")
+
+        internal fun parseTencentQuoteTime(raw: String): Long? {
+            if (!quoteTimePattern.matches(raw)) return null
+            val parser = SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT).apply {
+                timeZone = shanghai
+                isLenient = false
+            }
+            return runCatching { parser.parse(raw)?.time }.getOrNull()
+        }
+
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 

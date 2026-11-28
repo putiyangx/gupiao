@@ -22,12 +22,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -51,24 +47,17 @@ import com.example.ui.theme.TextSecondary
 fun SettingsScreen(
     preferences: UserPreferences,
     sessionStatus: AShareSessionStatus = AShareSessionStatus.TRADING,
-    hasNotificationPermission: Boolean,
+    accountName: String,
+    serverEndpoint: String,
     onSetRedUpGreenDown: (Boolean) -> Unit,
     onSetRefreshInterval: (Int) -> Unit,
     onSetBackgroundPush: (Boolean) -> Unit,
     onSetTradingHoursOnlyAlerts: (Boolean) -> Unit,
-    onRequestNotificationPermission: () -> Unit,
-    onSendTestPush: () -> Unit,
+    onSendTestMessage: () -> Unit,
+    onSignOut: () -> Unit,
     onSetPremarketBriefingNotify: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var pendingEnableBriefingNotify by remember { mutableStateOf(false) }
-    LaunchedEffect(hasNotificationPermission, pendingEnableBriefingNotify) {
-        if (pendingEnableBriefingNotify && hasNotificationPermission) {
-            pendingEnableBriefingNotify = false
-            onSetPremarketBriefingNotify(true)
-        }
-    }
-
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -82,6 +71,28 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground
             )
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = TerminalSlate,
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(accountName, style = MaterialTheme.typography.titleSmall)
+                        Text(serverEndpoint, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                    TextButton(onClick = onSignOut, modifier = Modifier.testTag("server_sign_out")) {
+                        Text("退出登录")
+                    }
+                }
+            }
         }
 
         // Color Convention Toggle
@@ -139,7 +150,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("前台实时行情轮询频率", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "控制看盘期间自动拉取最新盘口与校验买卖提醒的时间间隔。",
+                        "控制应用在前台时从服务器读取行情的间隔。",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -160,7 +171,7 @@ fun SettingsScreen(
             }
         }
 
-        // Background Push & Permissions
+        // Server account settings
         item {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -175,9 +186,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("后台定时监控与推送 (WorkManager)", style = MaterialTheme.typography.titleSmall)
+                            Text("服务器价格提醒", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "应用退至后台后，每 15 分钟定期校验启用的价位与均线预警规则。",
+                                "由服务器检查已启用的价格和均线规则，触发后写入消息中心。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -222,28 +233,16 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("持仓盘前风险简报通知 (WorkManager)", style = MaterialTheme.typography.titleSmall)
+                            Text("服务器盘前简报消息", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "仅交易日 07:30–09:30 检查匹配持仓主题的官方新事件，每日最多 1 条（默认关闭）。",
+                                text = "交易日 07:30–09:30 检查匹配持仓主题的官方新事件，每日最多 1 条消息。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
                         Switch(
                             checked = preferences.premarketBriefingNotifyEnabled,
-                            onCheckedChange = { checked ->
-                                if (checked) {
-                                    if (hasNotificationPermission) {
-                                        onSetPremarketBriefingNotify(true)
-                                    } else {
-                                        pendingEnableBriefingNotify = true
-                                        onRequestNotificationPermission()
-                                    }
-                                } else {
-                                    pendingEnableBriefingNotify = false
-                                    onSetPremarketBriefingNotify(false)
-                                }
-                            },
+                            onCheckedChange = onSetPremarketBriefingNotify,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = androidx.compose.ui.graphics.Color.White,
                                 checkedTrackColor = TerminalAmber
@@ -257,31 +256,15 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (hasNotificationPermission) "系统通知权限：已授权" else "系统通知权限：未开启",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasNotificationPermission) CyanSignal else TerminalAmber
-                        )
-                        if (!hasNotificationPermission) {
-                            Button(
-                                onClick = onRequestNotificationPermission,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = TerminalAmber,
-                                    contentColor = androidx.compose.ui.graphics.Color.White
-                                )
-                            ) {
-                                Text("去授权")
-                            }
-                        } else {
-                            Button(
-                                onClick = onSendTestPush,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = CyanSignal,
-                                    contentColor = androidx.compose.ui.graphics.Color.White
-                                )
-                            ) {
-                                Text("测试通知")
-                            }
+                        Text("消息中心", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Button(
+                            onClick = onSendTestMessage,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyanSignal,
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            ),
+                        ) {
+                            Text("发送测试消息")
                         }
                     }
                 }
@@ -303,12 +286,12 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("数据源与合规说明", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "• 行情、分时与K线来自公开财经接口（腾讯财经 / 东方财富），无需配置 API Key。",
+                        "• 行情、分时和 K 线由服务器提供，数据来自公开财经接口。",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                     Text(
-                        "• 自选、持仓账本与提醒规则保存在本地数据库，本应用不连接实盘券商账户，也不提供自动委托下单功能。",
+                        "• 自选、持仓与提醒规则保存在当前服务器账号中。本应用提供持仓记录和提醒功能。",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )

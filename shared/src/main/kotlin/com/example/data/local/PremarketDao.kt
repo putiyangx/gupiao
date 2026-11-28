@@ -128,6 +128,15 @@ interface PremarketDao {
     @Query("DELETE FROM briefing_events WHERE dedupeKey = :dedupeKey AND isManual = 1")
     suspend fun deleteManualEvent(dedupeKey: String)
 
+    @Transaction
+    suspend fun replaceManualEvent(dedupeKey: String, replacement: BriefingEventEntity) {
+        val events = getBriefingEventsOnce()
+        require(events.any { it.dedupeKey == dedupeKey && it.isManual }) { "手动事件不存在" }
+        require(dedupeKey == replacement.dedupeKey || events.none { it.dedupeKey == replacement.dedupeKey }) { "同名手动事件已存在" }
+        upsertBriefingEvents(listOf(replacement))
+        if (dedupeKey != replacement.dedupeKey) deleteManualEvent(dedupeKey)
+    }
+
     // Source Status Tracking (preserving lastSuccessAtMillis on failures)
     @Query("SELECT * FROM briefing_source_status")
     suspend fun getAllSourceStatusesOnce(): List<BriefingSourceStatusEntity>
