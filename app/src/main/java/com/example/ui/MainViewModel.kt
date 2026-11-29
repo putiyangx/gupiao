@@ -56,6 +56,9 @@ import com.example.domain.premarket.PremarketBriefingSnapshot
 import com.example.domain.replay.HistoricalReplayEngine
 import com.example.domain.replay.ReplaySessionState
 import com.example.domain.replay.ReplaySetupValidation
+import com.example.domain.starter.StarterAssessment
+import com.example.domain.starter.StarterCheckInput
+import com.example.domain.starter.StarterRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -160,6 +163,13 @@ internal data class JournalCoachUiState(
         get() = !writing && !loading && snapshot != null && staleAt == null && readError == null
 }
 
+internal data class StarterRulesUiState(
+    val ticket: StarterCheckTicket? = null,
+    val loading: Boolean = false,
+    val assessment: StarterAssessment? = null,
+    val error: String? = null,
+)
+
 class MainViewModel(
     application: Application,
     private val savedState: SavedStateHandle,
@@ -190,6 +200,11 @@ class MainViewModel(
     private var journalWriteJob: Job? = null
     private var journalEpoch = 0L
     private var journalDrafts: JournalDraftStorage? = null
+
+    private val _starterRules = MutableStateFlow(StarterRulesUiState())
+    internal val starterRules = _starterRules.asStateFlow()
+    private val starterCheckGate = StarterCheckGate()
+    private var starterCheckJob: Job? = null
 
     private val accountSnapshot = MutableStateFlow<AccountSnapshot?>(null)
 
@@ -447,6 +462,7 @@ class MainViewModel(
         journalWriteJob = null
         journalEpoch++
         journalDrafts = null
+        invalidateStarterCheck()
         clearSavedJournalDrafts()
         _journalCoach.value = JournalCoachUiState()
         _indices.value = emptyList()
@@ -1096,6 +1112,7 @@ class MainViewModel(
 
     internal fun selectJournalMode(mode: String) {
         if (mode !in setOf("PAPER", "LIVE") || mode == _journalCoach.value.mode) return
+        invalidateStarterCheck()
         journalEpoch++
         journalReadJob?.cancel()
         journalWriteJob?.cancel()
@@ -1109,6 +1126,55 @@ class MainViewModel(
             confirmedJournalRequests = previous.confirmedJournalRequests,
         )
         refreshJournal()
+    }
+
+    internal fun invalidateStarterCheck() {
+        starterCheckGate.invalidate()
+        starterCheckJob?.cancel()
+        starterCheckJob = null
+        _starterRules.value = StarterRulesUiState()
+    }
+
+    internal fun checkStarterRules(input: StarterCheckInput) {
+        val scope = accountScope ?: return
+        val api = accountApi ?: return
+        val session = accountSession ?: return
+        val mode = _journalCoach.value.mode
+        if (mode != "PAPER") return
+        val ticket = starterCheckGate.start(session.scopeId, mode, input) ?: return
+        starterCheckJob?.cancel()
+        _starterRules.value = StarterRulesUiState(ticket = ticket, loading = true)
+        starterCheckJob = scope.launch {
+            val result = serverResult { api.checkStarterRules(input) }
+            if (!starterCheckGate.isCurrent(ticket, accountSession?.scopeId, _journalCoach.value.mode, input)) {
+                return@launch
+            }
+            _starterRules.value = result.fold(
+                onSuccess = { StarterRulesUiState(ticket = ticket, assessment = it) },
+                onFailure = {
+                    StarterRulesUiState(
+                        ticket = ticket,
+                        error = (it as? ServerResponseException)?.message ?: "暂时无法取得当前检查数据，请重试。",
+                    )
+                },
+            )
+        }
+    }
+
+    internal fun starterPlanFor(ticket: StarterCheckTicket, input: StarterCheckInput): TradePlanInput? {
+        if (!input.hasExplicitStarterPlanInputs() ||
+            !starterCheckGate.isCurrent(ticket, accountSession?.scopeId, _journalCoach.value.mode, input)
+        ) {
+            return null
+        }
+        val state = _starterRules.value.takeIf { it.ticket == ticket } ?: return null
+        val assessment = state.assessment?.takeIf {
+            it.status == "READY" && it.symbol == input.symbol && it.version == StarterRules.definition().version &&
+                isStarterAssessmentFresh(it.checkedAt, it.expiresAt, System.currentTimeMillis())
+        } ?: return null
+        return assessment.planDraft?.takeIf {
+            it.mode == "PAPER" && it.clientId.isEmpty() && it.symbol == input.symbol
+        }
     }
 
     internal fun refreshJournal() = loadJournal()
@@ -1244,6 +1310,7 @@ class MainViewModel(
             if (epoch != journalEpoch) return@launch
             result.onSuccess {
                 afterSaved()
+                if (_journalCoach.value.mode == "PAPER") invalidateStarterCheck()
                 val completed = drafts.completeWrite()
                 _journalCoach.update { it.copy(writing = false, completedWrites = completed) }
                 loadJournal(requireNetwork = true, savedWrite = true)

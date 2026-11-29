@@ -41,4 +41,19 @@ class JournalAdminTest {
             JournalStats(closedCount = 3, pendingReviewCount = 2)))
         assertTrue(html.contains("另有 1 次事前、未排除的清仓交易尚无有效复盘"))
     }
+
+    @Test fun starterRulesArePaperOnlyAndManualChecksAreNotPreconfirmed() {
+        val live = journalPage(JournalSnapshot("LIVE"))
+        val paper = journalPage(JournalSnapshot("PAPER"), listOf(
+            com.example.data.local.WatchlistEntity("sh600000\" onfocus=\"bad", "600000", "<script>name</script>", "SH")
+        ))
+        assertFalse(live.contains("id=\"starter-form\""))
+        assertTrue(paper.contains("id=\"starter-form\""))
+        assertTrue(paper.contains("name=\"fundamentalsConfirmed\""))
+        assertTrue(paper.contains("name=\"tradabilityConfirmed\""))
+        assertFalse(paper.contains("name=\"fundamentalsConfirmed\" checked"))
+        assertFalse(paper.contains("<script>name</script>"))
+        assertTrue(paper.contains("&lt;script&gt;name&lt;/script&gt;"))
+        assertFalse(paper.contains("value=\"100000\""))
+    }
 }

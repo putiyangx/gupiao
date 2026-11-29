@@ -19,6 +19,8 @@ import com.example.domain.model.StockSearchResult
 import com.example.domain.premarket.IndustryCatalogItem
 import com.example.domain.premarket.MacroTheme
 import com.example.domain.premarket.PremarketBriefingSnapshot
+import com.example.domain.starter.StarterAssessment
+import com.example.domain.starter.StarterCheckInput
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.Types
 import kotlinx.coroutines.CancellationException
@@ -93,6 +95,12 @@ internal class ServerApi(
 
     suspend fun getJournal(mode: String, allowDeviceCache: Boolean = true): ServerRead<JournalSnapshot> =
         get("journal", journalAdapter, mapOf("mode" to mode), allowDeviceCache = allowDeviceCache)
+
+    suspend fun checkStarterRules(input: StarterCheckInput): StarterAssessment {
+        val response = request("POST", url("starter/check"), jsonBody = starterInputAdapter.toJson(input))
+        if (response.isStale) throw IOException("规则检查需要当前网络数据，请重试。")
+        return withContext(Dispatchers.IO) { starterAssessmentAdapter.read(response.value) }
+    }
 
     suspend fun createJournalPlan(input: TradePlanInput) =
         writeJournal("journal/plans", input)
@@ -276,6 +284,8 @@ internal class ServerApi(
         private val errorAdapter = serverMoshi.adapter(ErrorResponse::class.java)
         private val stateAdapter = serverMoshi.adapter(AccountSnapshot::class.java)
         private val journalAdapter = serverMoshi.adapter(JournalSnapshot::class.java)
+        private val starterInputAdapter = serverMoshi.adapter(StarterCheckInput::class.java)
+        private val starterAssessmentAdapter = serverMoshi.adapter(StarterAssessment::class.java)
         private val inboxAdapter = serverMoshi.adapter(InboxPage::class.java)
         private val stocksAdapter = listAdapter<StockQuote>()
         private val quotesAdapter = serverMoshi.adapter<Map<String, StockQuote>>(

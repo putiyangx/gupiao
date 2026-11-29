@@ -23,6 +23,16 @@
 
 网页草稿暂存在当前标签页的登录会话中，模拟与实盘分别保存，退出登录后清除；它不能替代已保存到服务器的记录。Android 使用可恢复的界面状态保留草稿与请求编号。请求未收到确认时，先刷新核对现有记录，原样重试会复用请求编号。已保存的计划、成交、费用修订和复盘存储在服务端 SQLite 中。
 
+### 没有自己的规则：从模拟模板开始
+
+模拟模式新增“先有一套起步规则”，提供 **主板趋势突破练习 v0.1**，回答选什么、何时买卖、买多少和一次还是分批。它是尚待检验的初始假设，参数并不代表已经证明有效或适合个人的实盘配置。
+
+从自选选择或输入一只沪深普通主板股票，明确填写模拟净值、现金、股票市值和费用缓冲，再分别核对财报公告与券商交易状态。服务端使用严格检查的前复权和未复权日线判断条件、解释未通过原因，并按风险、现金、单票和总仓上限计算整手股数。缺失数据和未完成核对会阻止生成计划。已有本版本的模拟持仓会逐条核对原计划退出条件。
+
+通过后可以将结果填入原计划表单，核对后再保存。检查本身只读取数据；真实成交仍按事实逐笔记录。结果有短期有效时间，输入、账号或模式改变后要重查。当前仍需人工查财报和公告，没有全市场自动财务筛选、可靠交易日历或盈利验证。
+
+完整规则、术语解释、模拟金额例子、参考文章处理和来源见 [初始交易规则说明](docs/starter-trading-rules.md)。
+
 ## 用 Docker 启动
 
 需要 Docker Engine 或 Docker Desktop 和 Docker Compose。在仓库根目录创建 `secrets/admin_password.txt`，写入一行至少 12 个字符的初始密码。默认账号为 `admin`。在 Linux 上，可以生成随机密码并限制密钥目录的访问权限。
@@ -84,7 +94,7 @@ HOST_PORT=8081 docker compose -p terminal-restore up -d
 ```sh
 gradle -p backend test installDist
 gradle :app:testDebugUnitTest :app:assembleDebug
-node --test backend/src/test/js/admin.test.cjs
+node --test backend/src/test/js/*.test.cjs
 ```
 
 本地运行可设置 `DB_PATH`、`ADMIN_PASSWORD_FILE`、`PORT` 和 `BIND_HOST`，再执行 `gradle -p backend run`。建议本机调试设置 `BIND_HOST=127.0.0.1`。研究算法在共享 Kotlin 模块中，服务端与 App 的指标、盘前对齐和历史回放使用同一份实现。策略卡沿用项目的示例策略。

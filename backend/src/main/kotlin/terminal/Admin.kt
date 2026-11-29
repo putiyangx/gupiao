@@ -17,7 +17,7 @@ private fun time(ms: Long?) = ms?.let { dates.format(Instant.ofEpochMilli(it)) }
 private fun doc(title:String,csrf:String,content:String) = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="csrf-token" content="${e(csrf)}">
     <title>${e(title)} · A股智策终端</title><link rel="stylesheet" href="/admin/ui.css">
-    <script defer src="/admin/ui.js"></script></head><body>$content</body></html>"""
+    <script defer src="/admin/ui.js"></script><script defer src="/admin/starter.js"></script></head><body>$content</body></html>"""
 internal fun loginPage(csrf:String,error:String="") = doc("管理登录",csrf,"""
     <main class="login"><div class="brand"><b>智</b> A股智策终端</div><h1>管理后台登录</h1>
     <form method="post" action="/admin/login"><input type="hidden" name="csrf" value="${e(csrf)}">
@@ -35,7 +35,7 @@ internal suspend fun adminPage(store:Store,market:MarketService,account:Account,
         """<a href="/admin?tab=$key"${if(key==tab) " aria-current=\"page\"" else ""}>$label</a>"""
     }
     val body = when(tab) {
-        "coach" -> journalPage(JournalStore(store).snapshot(mode))
+        "coach" -> journalPage(JournalStore(store).snapshot(mode), store.watchlist())
         "watchlist" -> watchPage(store.watchlist())
         "holdings" -> holdingsPage(store.holdings())
         "alerts" -> alertsPage(store.alerts(),store.settings(),store.holdingRuleIds())

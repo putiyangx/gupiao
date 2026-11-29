@@ -57,7 +57,13 @@ internal fun terminalEngine(host: String, port: Int, application: Application.()
         maxInitialLineLength = 8192
     },module=application)
 
-fun Application.terminalApplication(db: Store, account: Account, secureCookie: Boolean, schedule: Boolean = true) {
+fun Application.terminalApplication(
+    db: Store,
+    account: Account,
+    secureCookie: Boolean,
+    schedule: Boolean = true,
+    starter: StarterService? = null,
+) {
     val market = MarketService(db)
     val journal = JournalStore(db)
     if (schedule) market.start(this)
@@ -139,6 +145,7 @@ fun Application.terminalApplication(db: Store, account: Account, secureCookie: B
             }
             marketRoutes(market)
             journalRoutes(journal)
+            starterRoutes(starter ?: StarterService(journal))
         }
         get("/admin/login") {
             val token = nonce()
@@ -164,6 +171,7 @@ fun Application.terminalApplication(db: Store, account: Account, secureCookie: B
         }
         get("/admin/ui.css") { call.respondText(resource("admin.css"),ContentType.Text.CSS) }
         get("/admin/ui.js") { call.respondText(resource("admin.js"),ContentType.Application.JavaScript) }
+        get("/admin/starter.js") { call.respondText(resource("starter.js"),ContentType.Application.JavaScript) }
         post("/admin/devices/{id}/revoke") {
             val session = call.request.cookies[sessionCookie]
             if (!account.valid(session,true) || !secretsEqual(csrf(session!!), call.request.header("X-CSRF-Token").orEmpty()))

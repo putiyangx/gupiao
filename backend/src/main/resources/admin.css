@@ -82,6 +82,26 @@ details form { padding: 9px; }
 .user-prose { white-space: pre-wrap; }
 .coach-stats .compact-number { font-size: clamp(18px, 2vw, 28px); overflow-wrap: anywhere; }
 .coach-plan h3 { font-size: 15px; margin: 20px 0 10px; }
+.starter-panel { border-top: 3px solid #568875; line-height: 1.7; }
+.starter-version { background: #eff5ef; padding: 12px 15px; border-radius: 6px; font-weight: 600; }
+.starter-version small { font-weight: 400; }
+.starter-rule-list { padding-left: 22px; }
+.starter-rule-list li { margin: 16px 0; }
+.starter-rule-list p { margin: 5px 0; }
+.starter-sources { font-size: 12px; overflow-wrap: anywhere; }
+.starter-sources a { color: #006646; }
+.starter-confirmations .check { align-items: start; gap: 10px; padding-block: 9px; }
+.starter-confirmations input[type=checkbox] { width: 18px; height: 18px; min-width: 18px; margin: 3px 0 0; }
+.starter-result { border-top: 1px solid var(--line); padding-top: 16px; overflow-wrap: anywhere; }
+.starter-checks { padding: 0; list-style: none; }
+.starter-checks li { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid #e4ebe7; }
+.starter-checks p { margin: 3px 0 0; color: #52685f; font-size: 13px; }
+.starter-check-state { font-size: 12px; align-self: start; padding: 3px 5px; text-align: center; border-radius: 4px; background: #edf0ee; }
+.state-pass { background: #e0efe5; color: #25573f; }
+.state-fail { background: #f7e7e2; color: #813d2d; }
+.state-unknown { background: #f7edcf; color: #735b20; }
+.starter-sizing, .starter-exit { background: #f6f9f7; border: 1px solid var(--line); border-radius: 8px; padding: 15px; margin: 16px 0; }
+.starter-result h3 { font-size: 16px; }
 @media (max-width: 800px) {
     .layout { display: block; }
     nav { display: flex; overflow-x: auto; padding: 10px; border-bottom: 1px solid var(--line); }

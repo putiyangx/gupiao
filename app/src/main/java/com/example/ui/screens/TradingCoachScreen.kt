@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.journal.JournalFill
 import com.example.domain.journal.JournalPlan
 import com.example.domain.journal.JournalStats
@@ -122,8 +123,12 @@ private fun TradingCoachModePage(
     var submittedFields by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
     var completedAtSubmit by rememberSaveable { mutableLongStateOf(-1L) }
+    var confirmPlanDiscard by rememberSaveable { mutableStateOf(false) }
+    val starterRules by viewModel.starterRules.collectAsStateWithLifecycle()
+    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
 
     fun dismissEditor() {
+        confirmPlanDiscard = false
         editorName = null
         validationError = null
         completedAtSubmit = -1L
@@ -132,12 +137,41 @@ private fun TradingCoachModePage(
         viewModel.clearJournalWriteError()
     }
 
-    fun openEditor(kind: CoachEditor, plan: JournalPlan? = null, fill: JournalFill? = null) {
+    fun requestEditorDismiss() {
+        if (state.writing) return
+        if (editorName == CoachEditor.PLAN.name && CoachEditor.PLAN.fields().any { draft[it.ordinal].isNotBlank() }) {
+            confirmPlanDiscard = true
+        } else {
+            dismissEditor()
+        }
+    }
+
+    fun openEditor(
+        kind: CoachEditor,
+        plan: JournalPlan? = null,
+        fill: JournalFill? = null,
+        starterPlan: TradePlanInput? = null,
+    ) {
         val savedReview = if (kind == CoachEditor.REVIEW && plan != null) viewModel.journalReviewDraft(plan.id) else null
         draftId = UUID.randomUUID().toString()
         draftPlanId = plan?.id ?: 0L
         draftFillId = fill?.id ?: 0L
         reviewVersion = savedReview?.ledgerVersion ?: plan?.ledgerVersion ?: 0L
+        val starterValues = starterPlan?.let {
+            mapOf(
+                CoachField.CODE to AShareMarket.extractCode(it.symbol),
+                CoachField.NAME to it.name,
+                CoachField.METHOD to it.method,
+                CoachField.RATIONALE to it.rationale,
+                CoachField.EVIDENCE to it.evidence,
+                CoachField.INVALIDATION to it.invalidation,
+                CoachField.ENTRY to it.entryPrice,
+                CoachField.STOP to it.stopPrice,
+                CoachField.TARGET to it.targetPrice.orEmpty(),
+                CoachField.SHARES to it.plannedShares.toString(),
+                CoachField.BUDGET to it.riskBudget,
+            )
+        }
         draft = ArrayList(CoachField.entries.map { field ->
             when (field) {
                 CoachField.SIDE -> if (plan?.status == "OPEN") "" else "BUY"
@@ -147,7 +181,7 @@ private fun TradingCoachModePage(
                 CoachField.LESSON -> savedReview?.lesson ?: plan?.review?.input?.lesson.orEmpty()
                 CoachField.NEXT -> savedReview?.nextRule ?: plan?.review?.input?.nextRule.orEmpty()
                 CoachField.REASON -> if (kind == CoachEditor.EXCLUSION) plan?.exclusionReason.orEmpty() else ""
-                else -> ""
+                else -> starterValues?.get(field).orEmpty()
             }
         })
         validationError = null
@@ -225,6 +259,29 @@ private fun TradingCoachModePage(
                 }
             }
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.mode == "PAPER") {
+                    item(key = "starter-rules") {
+                        StarterRulesPanel(
+                            watchlist = watchlist,
+                            state = starterRules,
+                            onInputChanged = viewModel::invalidateStarterCheck,
+                            onCheck = viewModel::checkStarterRules,
+                            onApply = { ticket, input ->
+                                if (editorName != null) {
+                                    "请先处理当前未保存的表单。"
+                                } else {
+                                    val starterPlan = viewModel.starterPlanFor(ticket, input)
+                                    if (starterPlan == null) {
+                                        "本次检查已失效或输入有改动，请重新检查。"
+                                    } else {
+                                        openEditor(CoachEditor.PLAN, starterPlan = starterPlan)
+                                        null
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
                 item {
                     Button(
                         onClick = { openEditor(CoachEditor.PLAN) },
@@ -357,7 +414,7 @@ private fun TradingCoachModePage(
             }
         }
         AlertDialog(
-            onDismissRequest = { if (!state.writing) dismissEditor() },
+            onDismissRequest = ::requestEditorDismiss,
             properties = DialogProperties(dismissOnBackPress = !state.writing, dismissOnClickOutside = false),
             title = { Text(editor.title) },
             text = {
@@ -468,7 +525,21 @@ private fun TradingCoachModePage(
                 }
             },
             dismissButton = {
-                TextButton(onClick = ::dismissEditor, enabled = !state.writing) { Text("关闭") }
+                TextButton(onClick = ::requestEditorDismiss, enabled = !state.writing) { Text("关闭") }
+            },
+        )
+    }
+
+    if (confirmPlanDiscard && editorName == CoachEditor.PLAN.name) {
+        AlertDialog(
+            onDismissRequest = { confirmPlanDiscard = false },
+            title = { Text("放弃当前计划草稿？") },
+            text = { Text("未保存的填写内容将被清除。") },
+            confirmButton = {
+                TextButton(onClick = ::dismissEditor) { Text("放弃草稿") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmPlanDiscard = false }) { Text("继续编辑") }
             },
         )
     }

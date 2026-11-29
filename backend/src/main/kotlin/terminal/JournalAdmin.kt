@@ -1,6 +1,7 @@
 package terminal
 
 import com.example.domain.journal.*
+import com.example.data.local.WatchlistEntity
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -34,7 +35,7 @@ private fun jdetails(label: String, body: String) = """<details class="coach-det
 private val journalStatuses = mapOf("PLANNED" to "待执行", "OPEN" to "进行中", "CLOSED" to "已清仓", "CANCELLED" to "已取消")
 private val adherenceLabels = linkedMapOf("YES" to "是，按计划执行", "PARTLY" to "部分按计划", "NO" to "没有按计划", "UNSURE" to "还不能判断")
 
-internal fun journalPage(snapshot: JournalSnapshot): String {
+internal fun journalPage(snapshot: JournalSnapshot, watchlist: List<WatchlistEntity> = emptyList()): String {
     val mode = snapshot.mode
     val modeName = if (mode == "LIVE") "实盘记录" else "模拟练习"
     val modeLinks = listOf("PAPER" to "模拟练习", "LIVE" to "实盘记录").joinToString("") { (value, label) ->
@@ -72,7 +73,8 @@ internal fun journalPage(snapshot: JournalSnapshot): String {
     val missingProspectiveReviews = snapshot.plans.count {
         it.status == "CLOSED" && !it.retrospective && it.exclusionReason == null && it.review == null
     }
-    return "<div id=\"journal-root\" data-mode=\"$mode\">" + heading + taskStats + newPlan +
+    return "<div id=\"journal-root\" data-mode=\"$mode\">" + heading + taskStats +
+        (if (mode == "PAPER") starterPanel(watchlist) else "") + newPlan +
         jpanel("我的计划与交易", list) + journalStatistics(s, missingProspectiveReviews) + notes + "</div>"
 }
 
