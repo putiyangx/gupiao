@@ -59,6 +59,7 @@ internal fun terminalEngine(host: String, port: Int, application: Application.()
 
 fun Application.terminalApplication(db: Store, account: Account, secureCookie: Boolean, schedule: Boolean = true) {
     val market = MarketService(db)
+    val journal = JournalStore(db)
     if (schedule) market.start(this)
     val logger = log
     install(StatusPages) {
@@ -137,6 +138,7 @@ fun Application.terminalApplication(db: Store, account: Account, secureCookie: B
                 call.json(emptyMap<String,String>())
             }
             marketRoutes(market)
+            journalRoutes(journal)
         }
         get("/admin/login") {
             val token = nonce()
@@ -157,7 +159,8 @@ fun Application.terminalApplication(db: Store, account: Account, secureCookie: B
         get("/admin") {
             val session = call.request.cookies[sessionCookie]
             if (!account.valid(session,true)) return@get call.respondRedirect("/admin/login")
-            call.adminHtml(adminPage(db,market,account,csrf(session!!),call.request.queryParameters["tab"] ?: "overview"))
+            call.adminHtml(adminPage(db,market,account,csrf(session!!),
+                call.request.queryParameters["tab"] ?: "coach", call.request.queryParameters["mode"] ?: "PAPER"))
         }
         get("/admin/ui.css") { call.respondText(resource("admin.css"),ContentType.Text.CSS) }
         get("/admin/ui.js") { call.respondText(resource("admin.js"),ContentType.Application.JavaScript) }

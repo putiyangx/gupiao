@@ -111,7 +111,7 @@ fun ChangePctPill(changePct: Double, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun FirebaseAiNoticeBanner(text: String, modifier: Modifier = Modifier) {
+fun RuleObservationNoticeBanner(modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
@@ -125,14 +125,14 @@ fun FirebaseAiNoticeBanner(text: String, modifier: Modifier = Modifier) {
         ) {
             Icon(
                 imageVector = Icons.Outlined.Info,
-                contentDescription = "AI 模式说明",
+                contentDescription = null,
                 tint = CyanSignal,
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .size(16.dp)
             )
             Text(
-                text = text,
+                text = "规则观察示例由应用按固定条件整理行情和资讯，仅供观察。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onBackground
             )

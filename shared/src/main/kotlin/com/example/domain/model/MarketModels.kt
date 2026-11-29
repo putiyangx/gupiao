@@ -9,8 +9,8 @@ enum class AShareMarket(val label: String, val prefix: String) {
         fun fromCode(code: String): AShareMarket {
             val clean = code.trim()
             return when {
+                clean.startsWith("4") || clean.startsWith("8") || clean.startsWith("92") -> BJ
                 clean.startsWith("6") || clean.startsWith("9") -> SH
-                clean.startsWith("4") || clean.startsWith("8") -> BJ
                 else -> SZ
             }
         }
@@ -144,8 +144,8 @@ data class TechnicalIndicators(
 enum class ScreenerPreset(val label: String, val eastmoneySortField: String, val desc: Boolean = true) {
     HOT_GAINERS("今日涨幅榜", "f3", true),
     HIGH_TURNOVER("高换手活跃", "f8", true),
-    HIGH_AMOUNT("主力成交额", "f6", true),
-    PULLBACK_WATCH("回调低吸关注", "f3", false)
+    HIGH_AMOUNT("成交额排行", "f6", true),
+    PULLBACK_WATCH("跌幅观察", "f3", false)
 }
 
 enum class AlertType(

@@ -28,10 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,12 +65,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.local.AlertRuleEntity
 import com.example.domain.model.AiStrategyAdvice
 import com.example.domain.model.AlertType
@@ -83,7 +81,7 @@ import com.example.ui.components.CandlestickKlineChart
 import com.example.ui.components.ChartAlertLine
 import com.example.ui.components.CreateAlertRuleDialog
 import com.example.ui.components.DisclaimerFooter
-import com.example.ui.components.FirebaseAiNoticeBanner
+import com.example.ui.components.RuleObservationNoticeBanner
 import com.example.ui.components.IntradayMinuteChart
 import com.example.ui.components.MarketBadge
 import com.example.ui.components.formatPrice
@@ -417,7 +415,7 @@ fun StockDetailScreen(
 
                 HorizontalDivider(color = HairlineBorder)
 
-                // LOWER TABBED AREA: AI 策略 | 量化指标 | 公告资讯
+                // LOWER TABBED AREA: 规则观察示例 | 量化指标 | 公告资讯
                 TabRow(
                     selectedTabIndex = activeDetailTab,
                     containerColor = TerminalSlate,
@@ -438,7 +436,7 @@ fun StockDetailScreen(
                         onClick = { activeDetailTab = 0 },
                         text = {
                             Text(
-                                "AI 策略",
+                                "规则观察示例",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = if (activeDetailTab == 0) TerminalAmber else TextSecondary
                             )
@@ -501,8 +499,8 @@ fun StockDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = CyanSignal, modifier = Modifier.size(16.dp))
-                                        Text("AI 交易策略建议", style = MaterialTheme.typography.titleSmall, color = CyanSignal)
+                                        Icon(Icons.Outlined.Info, contentDescription = null, tint = CyanSignal, modifier = Modifier.size(16.dp))
+                                        Text("规则观察示例", style = MaterialTheme.typography.titleSmall, color = CyanSignal)
                                     }
                                     Button(
                                         onClick = onGenerateAiStrategy,
@@ -517,13 +515,13 @@ fun StockDetailScreen(
                                             .testTag("generate_ai_strategy_button")
                                     ) {
                                         Text(
-                                            text = if (state.aiStrategyState is AsyncUiState.Success) "重新生成" else "生成策略",
+                                            text = if (state.aiStrategyState is AsyncUiState.Success) "更新示例" else "查看示例",
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                         )
                                     }
                                 }
 
-                                FirebaseAiNoticeBanner(text = stringResource(R.string.firebase_ai_notice))
+                                RuleObservationNoticeBanner()
 
                                 when (val aiState = state.aiStrategyState) {
                                     is AsyncUiState.Idle -> {
@@ -534,7 +532,7 @@ fun StockDetailScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text(
-                                                text = "点击右上「生成策略」，综合当前实时价、K线均线/RSI/MACD、持仓成本与最新公告生成买卖参考区间。",
+                                                text = "点击「查看示例」，查看当前行情下满足的指标条件和示例价位。",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = TextSecondary,
                                                 modifier = Modifier.padding(12.dp)
@@ -548,7 +546,7 @@ fun StockDetailScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CyanSignal)
-                                            Text("正在综合量价与公告数据推演策略...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                            Text("正在整理指标条件和资讯…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                                         }
                                     }
                                     is AsyncUiState.Error -> {
@@ -572,12 +570,12 @@ fun StockDetailScreen(
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     MarketBadge(
-                                                        text = "参考信号：${advice.signal}",
+                                                        text = advice.signal,
                                                         containerColor = TerminalAmberDim,
                                                         textColor = TerminalAmber
                                                     )
                                                     Text(
-                                                        text = "参考分 ${advice.confidenceScore}/100 · ${advice.generatedAt}",
+                                                        text = advice.generatedAt,
                                                         style = TerminalMonoSmall,
                                                         color = TextMuted
                                                     )
@@ -586,9 +584,9 @@ fun StockDetailScreen(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.SpaceBetween
                                                 ) {
-                                                    MetricCell("关注买区", advice.entryZone, CyanSignal)
-                                                    MetricCell("止盈目标", advice.takeProfitTarget, TerminalAmber)
-                                                    MetricCell("止损防线", advice.stopLossLevel, marketColors.downColor)
+                                                    MetricCell("观察区间", advice.entryZone, CyanSignal)
+                                                    MetricCell("上方示例价", advice.takeProfitTarget, TerminalAmber)
+                                                    MetricCell("下方示例价", advice.stopLossLevel, marketColors.downColor)
                                                 }
                                                 if (advice.suggestedBuyPrice != null ||
                                                     advice.suggestedTakeProfitPrice != null ||
@@ -614,14 +612,19 @@ fun StockDetailScreen(
                                                         )
                                                         Spacer(Modifier.width(6.dp))
                                                         Text(
-                                                            text = "一键转为买卖提醒（买点 / 止盈 / 止损）",
+                                                            text = "设置示例价位提醒",
                                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                                         )
                                                     }
+                                                    Text(
+                                                        "设置后创建单次行情提醒，并可能更新该股已有的同类独立提醒。",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextMuted
+                                                    )
                                                 }
                                                 HorizontalDivider(color = HairlineBorder)
                                                 Text(advice.technicalSummary, style = MaterialTheme.typography.bodySmall)
-                                                Text("资讯影响：${advice.newsImpact}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                                Text("相关资讯：${advice.newsImpact}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     advice.riskWarnings.forEach { warn ->
                                                         Text("• $warn", style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp), color = TextMuted)

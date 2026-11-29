@@ -24,16 +24,18 @@ internal fun loginPage(csrf:String,error:String="") = doc("管理登录",csrf,""
     <label>账号<input name="username" autocomplete="username" value="admin" required autofocus></label>
     <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
     <p role="alert" class="error">${e(error)}</p><button class="primary">登录</button></form></main>""")
-private val sections = linkedMapOf("overview" to "总览","watchlist" to "自选股","holdings" to "持仓",
+private val sections = linkedMapOf("coach" to "交易教练", "overview" to "总览","watchlist" to "自选股","holdings" to "持仓",
     "alerts" to "提醒规则","briefing" to "盘前简报","ops" to "任务与设备")
 
-internal suspend fun adminPage(store:Store,market:MarketService,account:Account,csrf:String,section:String):String {
+internal suspend fun adminPage(store:Store,market:MarketService,account:Account,csrf:String,section:String,mode:String="PAPER"):String {
+    require(mode in setOf("PAPER", "LIVE")) { "请选择模拟练习或实盘记录" }
     val tab = section.takeIf(sections::containsKey) ?: "overview"
     val title = sections.getValue(tab)
     val nav = sections.entries.joinToString("") { (key,label) ->
         """<a href="/admin?tab=$key"${if(key==tab) " aria-current=\"page\"" else ""}>$label</a>"""
     }
     val body = when(tab) {
+        "coach" -> journalPage(JournalStore(store).snapshot(mode))
         "watchlist" -> watchPage(store.watchlist())
         "holdings" -> holdingsPage(store.holdings())
         "alerts" -> alertsPage(store.alerts(),store.settings(),store.holdingRuleIds())
@@ -75,7 +77,7 @@ private fun overview(db:Store):String {
     val logs = table(listOf("股票","触发价格","提醒","触发时间"),state.alertLogs.take(30).map {
         listOf(stock(it.name,it.symbol),e(it.triggerPrice),e(it.message),time(it.triggeredAt))
     },"暂时没有触发记录")
-    return stats+panel("最近消息",messages)+panel("提醒触发记录",logs)
+    return panel("从计划到复盘", """<p>记录事前依据、真实成交和执行情况，逐步找到适合自己的规则。</p><a href="/admin?tab=coach">打开交易教练</a>""")+stats+panel("最近消息",messages)+panel("提醒触发记录",logs)
 }
 private fun watchPage(rows:List<WatchlistEntity>):String {
     fun form(w:WatchlistEntity?) = apiForm("/api/v1/watchlist",

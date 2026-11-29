@@ -33,14 +33,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.Newspaper
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
@@ -87,6 +87,7 @@ import com.example.ui.screens.PremarketBriefingScreen
 import com.example.ui.screens.ServerLoginScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StockDetailScreen
+import com.example.ui.screens.TradingCoachScreen
 import com.example.ui.screens.WatchlistScreenerScreen
 import com.example.ui.theme.AShareTerminalTheme
 import com.example.ui.theme.HairlineBorder
@@ -97,6 +98,7 @@ import com.example.ui.theme.TerminalSlate
 import com.example.ui.theme.TextSecondary
 
 object TerminalRoutes {
+    const val ROUTE_COACH = "coach"
     const val ROUTE_WATCHLIST = "watchlist"
     const val ROUTE_PORTFOLIO = "portfolio"
     const val ROUTE_ALERTS = "alerts"
@@ -120,6 +122,12 @@ private data class TopDestination(
 
 private val TOP_DESTINATIONS = listOf(
     TopDestination(
+        route = TerminalRoutes.ROUTE_COACH,
+        label = "教练",
+        selectedIcon = Icons.Filled.Checklist,
+        unselectedIcon = Icons.Outlined.Checklist
+    ),
+    TopDestination(
         route = TerminalRoutes.ROUTE_WATCHLIST,
         label = "自选",
         selectedIcon = Icons.AutoMirrored.Filled.ShowChart,
@@ -142,12 +150,6 @@ private val TOP_DESTINATIONS = listOf(
         label = "消息",
         selectedIcon = Icons.Filled.Inbox,
         unselectedIcon = Icons.Outlined.Inbox
-    ),
-    TopDestination(
-        route = TerminalRoutes.ROUTE_NEWS,
-        label = "资讯",
-        selectedIcon = Icons.Filled.Newspaper,
-        unselectedIcon = Icons.Outlined.Newspaper
     ),
     TopDestination(
         route = TerminalRoutes.ROUTE_SETTINGS,
@@ -224,6 +226,7 @@ private fun TerminalAppShell(viewModel: MainViewModel) {
     val premarketState by viewModel.premarketState.collectAsStateWithLifecycle()
     val account by viewModel.serverAccount.collectAsStateWithLifecycle()
     val inbox by viewModel.inbox.collectAsStateWithLifecycle()
+    val coach by viewModel.journalCoach.collectAsStateWithLifecycle()
     val connectionProblem by viewModel.connectionProblem.collectAsStateWithLifecycle()
     val sessionStatus by viewModel.sessionStatus.collectAsStateWithLifecycle()
     val actionFeedbackMessage by viewModel.actionFeedbackMessage.collectAsStateWithLifecycle()
@@ -379,8 +382,21 @@ private fun TerminalAppShell(viewModel: MainViewModel) {
                 ) {
                     NavHost(
                         navController = navController,
-                        startDestination = TerminalRoutes.ROUTE_WATCHLIST,
+                        startDestination = TerminalRoutes.ROUTE_COACH,
                     ) {
+                        composable(TerminalRoutes.ROUTE_COACH) {
+                            LaunchedEffect(Unit) { viewModel.refreshJournal() }
+                            TradingCoachScreen(
+                                state = coach,
+                                viewModel = viewModel,
+                                onOpenNews = {
+                                    navController.navigate(TerminalRoutes.ROUTE_NEWS) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                            )
+                        }
+
                         composable(TerminalRoutes.ROUTE_WATCHLIST) {
                             WatchlistScreenerScreen(
                                 indices = indices,

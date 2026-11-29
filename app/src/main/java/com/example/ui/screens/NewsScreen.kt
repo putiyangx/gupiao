@@ -24,7 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
@@ -50,18 +50,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.domain.model.PortfolioBriefing
 import com.example.domain.model.StockNewsItem
 import com.example.ui.AsyncUiState
 import com.example.ui.NewsFilter
 import com.example.ui.components.DisclaimerFooter
-import com.example.ui.components.FirebaseAiNoticeBanner
+import com.example.ui.components.RuleObservationNoticeBanner
 import com.example.ui.components.MarketBadge
 import com.example.ui.theme.CyanSignal
 import com.example.ui.theme.CyanSignalDim
@@ -99,10 +97,10 @@ fun NewsScreen(
     }
 
     val briefingHeadline = when (portfolioBriefingState) {
-        is AsyncUiState.Loading -> "正在生成持仓与自选 AI 简报..."
+        is AsyncUiState.Loading -> "正在整理持仓与自选…"
         is AsyncUiState.Success -> portfolioBriefingState.data.headline
         is AsyncUiState.Error -> portfolioBriefingState.message
-        is AsyncUiState.Idle -> "点击展开查看持仓与自选 AI 策略简报"
+        is AsyncUiState.Idle -> "持仓与自选摘要"
     }
 
     Column(
@@ -110,7 +108,7 @@ fun NewsScreen(
             .fillMaxSize()
             .background(ObsidianBg)
     ) {
-        // 1. Compact Header + Filter Chips + Collapsible AI Briefing Banner
+        // 1. Compact header, filter chips, and collapsible rule observation banner
         Surface(
             color = TerminalSlate,
             modifier = Modifier.fillMaxWidth()
@@ -201,7 +199,7 @@ fun NewsScreen(
                     }
                 }
 
-                // Collapsible 1-Line AI Briefing Banner (Collapsed by default so news is immediately visible)
+                // Collapsible rule observation banner (Collapsed by default so news is immediately visible)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = CyanSignalDim,
@@ -218,13 +216,13 @@ fun NewsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
+                                imageVector = Icons.Outlined.Info,
                                 contentDescription = null,
                                 tint = CyanSignal,
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = "AI简报",
+                                text = "规则观察示例",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                 color = CyanSignal
                             )
@@ -249,7 +247,7 @@ fun NewsScreen(
                                 modifier = Modifier.padding(top = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                FirebaseAiNoticeBanner(text = stringResource(R.string.firebase_ai_notice))
+                                RuleObservationNoticeBanner()
                                 when (portfolioBriefingState) {
                                     is AsyncUiState.Loading -> {
                                         Text("正在整理持仓与自选新闻动态...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
@@ -265,7 +263,7 @@ fun NewsScreen(
                                         Text(portfolioBriefingState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                     }
                                     is AsyncUiState.Idle -> {
-                                        Text("点击右上角刷新按钮同步最新公告与策略简报。", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                        Text("点击右上角刷新公告和规则观察示例。", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                                     }
                                 }
                             }

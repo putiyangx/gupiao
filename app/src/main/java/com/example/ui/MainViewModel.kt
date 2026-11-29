@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.example.alerts.AlertCheckWorker
 import com.example.alerts.PremarketBriefingWorker
@@ -27,6 +28,11 @@ import com.example.data.server.ServerSettings
 import com.example.data.server.serverEndpoint
 import com.example.data.server.serverResult
 import com.example.domain.indicators.TechnicalIndicatorCalculator
+import com.example.domain.journal.JournalSnapshot
+import com.example.domain.journal.TradeFeeInput
+import com.example.domain.journal.TradeFillInput
+import com.example.domain.journal.TradePlanInput
+import com.example.domain.journal.TradeReviewInput
 import com.example.domain.model.AShareMarket
 import com.example.domain.model.AShareSessionStatus
 import com.example.domain.model.AShareTradingSessionHelper
@@ -139,7 +145,25 @@ internal data class InboxUiState(
     val error: String? = null,
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+internal data class JournalCoachUiState(
+    val mode: String = "PAPER",
+    val snapshot: JournalSnapshot? = null,
+    val staleAt: Long? = null,
+    val loading: Boolean = true,
+    val writing: Boolean = false,
+    val readError: String? = null,
+    val writeError: String? = null,
+    val completedWrites: Long = 0L,
+    val confirmedJournalRequests: Set<String> = emptySet(),
+) {
+    val canWrite: Boolean
+        get() = !writing && !loading && snapshot != null && staleAt == null && readError == null
+}
+
+class MainViewModel(
+    application: Application,
+    private val savedState: SavedStateHandle,
+) : AndroidViewModel(application) {
 
     private val settingsStore = SettingsDataStore(application)
     private val sessionStore = ServerSessionStore(application)
@@ -160,6 +184,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val connectionProblem = _connectionProblem.asStateFlow()
     private val _inbox = MutableStateFlow(InboxUiState())
     internal val inbox = _inbox.asStateFlow()
+    private val _journalCoach = MutableStateFlow(JournalCoachUiState())
+    internal val journalCoach = _journalCoach.asStateFlow()
+    private var journalReadJob: Job? = null
+    private var journalWriteJob: Job? = null
+    private var journalEpoch = 0L
+    private var journalDrafts: JournalDraftStorage? = null
+
     private val accountSnapshot = MutableStateFlow<AccountSnapshot?>(null)
 
     val preferences: StateFlow<UserPreferences> = combine(
@@ -314,8 +345,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         null
                     }
             }
-            if (previous == null) _serverAccount.update { it.copy(checking = false) }
-            else activateSession(previous)
+            if (previous == null) {
+                clearSavedJournalDrafts()
+                _serverAccount.update { it.copy(checking = false) }
+            } else {
+                activateSession(previous)
+            }
         }
     }
 
@@ -354,6 +389,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val api = ServerApi(endpoint, session.token, sessionStore.cacheFor(session)) {
             if (accountSession?.scopeId == session.scopeId) endSession(expired = true)
         }
+        clearSavedJournalDrafts(keepScopeId = session.scopeId)
+        val drafts = JournalDraftStorage(session.scopeId, { savedState.get<ArrayList<String>>(it) }, savedState::keys) { key, value ->
+            if (value == null) savedState.remove<ArrayList<String>>(key) else savedState[key] = value
+        }
+        journalDrafts = drafts
+        _journalCoach.value = JournalCoachUiState(
+            mode = drafts.mode(),
+            completedWrites = drafts.completedWrites(),
+            confirmedJournalRequests = drafts.confirmedRequests(),
+        )
         accountSession = session
         accountApi = api
         accountScope = CoroutineScope(
@@ -396,6 +441,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         accountSnapshot.value = null
         _connectionProblem.value = null
         _inbox.value = InboxUiState()
+        journalReadJob?.cancel()
+        journalWriteJob?.cancel()
+        journalReadJob = null
+        journalWriteJob = null
+        journalEpoch++
+        journalDrafts = null
+        clearSavedJournalDrafts()
+        _journalCoach.value = JournalCoachUiState()
         _indices.value = emptyList()
         _quotesMap.value = emptyMap()
         _priceDirections.value = emptyMap()
@@ -1039,6 +1092,171 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun changeBriefing(write: suspend ServerApi.() -> Unit) = launchAccount {
         serverResult { serverApi.write() }.onSuccess { openPremarketBriefing() }.onFailure(::showServerError)
+    }
+
+    internal fun selectJournalMode(mode: String) {
+        if (mode !in setOf("PAPER", "LIVE") || mode == _journalCoach.value.mode) return
+        journalEpoch++
+        journalReadJob?.cancel()
+        journalWriteJob?.cancel()
+        journalReadJob = null
+        journalWriteJob = null
+        journalDrafts?.selectMode(mode)
+        val previous = _journalCoach.value
+        _journalCoach.value = JournalCoachUiState(
+            mode = mode,
+            completedWrites = previous.completedWrites,
+            confirmedJournalRequests = previous.confirmedJournalRequests,
+        )
+        refreshJournal()
+    }
+
+    internal fun refreshJournal() = loadJournal()
+
+    private fun loadJournal(requireNetwork: Boolean = false, savedWrite: Boolean = false) {
+        val scope = accountScope ?: return
+        val api = accountApi ?: return
+        val drafts = journalDrafts ?: return
+        val before = _journalCoach.value
+        if (before.writing) return
+        val epoch = journalEpoch
+        journalReadJob?.cancel()
+        _journalCoach.update { it.copy(loading = true, readError = null) }
+        journalReadJob = scope.launch {
+            val result = serverResult { api.getJournal(before.mode, allowDeviceCache = !requireNetwork) }
+            if (epoch != journalEpoch) return@launch
+            result.onSuccess { read ->
+                if (read.value.mode != before.mode) {
+                    _journalCoach.update { it.copy(loading = false, readError = "服务器返回了其他记录模式，请刷新。") }
+                } else {
+                    val isStale = read.isStale || read.fromDeviceCache
+                    val recordedIds = if (isStale) emptySet() else buildSet {
+                        for (plan in read.value.plans) {
+                            add(plan.input.clientId)
+                            for (fill in plan.fills) {
+                                add(fill.input.clientId)
+                                fill.feeChanges.forEach { add(it.clientId) }
+                            }
+                        }
+                    }
+                    val confirmed = drafts.reconcileRecordedRequests(recordedIds, authoritative = !isStale)
+                    _journalCoach.update {
+                        it.copy(
+                            snapshot = read.value,
+                            staleAt = read.asOf.takeIf { isStale },
+                            loading = false,
+                            confirmedJournalRequests = confirmed,
+                        )
+                    }
+                }
+            }.onFailure {
+                val message = when {
+                    savedWrite -> "记录已保存，暂时无法读取更新后的记录。请刷新后继续。"
+                    requireNetwork -> "暂时无法读取最新记录，请刷新后继续。"
+                    else -> "无法连接服务器读取交易记录，请重试。"
+                }
+                _journalCoach.update { it.copy(loading = false, readError = message) }
+            }
+        }
+    }
+
+    internal fun clearJournalWriteError() {
+        _journalCoach.update { it.copy(writeError = null) }
+    }
+
+    internal fun journalReviewDraft(planId: Long): JournalReviewDraft? = journalDrafts?.review(planId)
+
+    internal fun saveJournalReviewDraft(planId: Long, draft: JournalReviewDraft) {
+        journalDrafts?.saveReview(planId, draft)
+    }
+
+    private fun clearSavedJournalDrafts(keepScopeId: String? = null) {
+        val keepPrefix = keepScopeId?.let { JournalDraftStorage.accountPrefix(it) }
+        savedState.keys().filter {
+            it.startsWith(JournalDraftStorage.PREFIX) && (keepPrefix == null || !it.startsWith(keepPrefix))
+        }.forEach { savedState.remove<ArrayList<String>>(it) }
+    }
+
+    internal fun createJournalPlan(draftId: String, input: TradePlanInput): String? {
+        if (input.mode != _journalCoach.value.mode) return null
+        val payload = input.copy(clientId = "")
+        return sendJournalRequest("plan:${input.mode}:$draftId", ServerApi.encodeJournalRequest(payload)) { id ->
+            this.createJournalPlan(payload.copy(clientId = id))
+        }
+    }
+
+    internal fun addJournalFill(draftId: String, planId: Long, input: TradeFillInput): String? {
+        val payload = input.copy(clientId = "")
+        return sendJournalRequest("fill:$planId:$draftId", ServerApi.encodeJournalRequest(payload)) { id ->
+            this.addJournalFill(planId, payload.copy(clientId = id))
+        }
+    }
+
+    internal fun updateJournalFees(draftId: String, planId: Long, fillId: Long, input: TradeFeeInput): String? {
+        val payload = input.copy(clientId = "")
+        return sendJournalRequest("fee:$planId:$fillId:$draftId", ServerApi.encodeJournalRequest(payload)) { id ->
+            this.setJournalFees(planId, fillId, payload.copy(clientId = id))
+        }
+    }
+
+    private fun sendJournalRequest(
+        requestKey: String,
+        payload: String,
+        write: suspend ServerApi.(String) -> Unit,
+    ): String? {
+        if (!_journalCoach.value.canWrite) return null
+        val drafts = journalDrafts ?: return null
+        val requestId = drafts.requestId(requestKey, payload)
+        mutateJournal(
+            afterSaved = { drafts.clearRequest(requestKey, requestId) },
+        ) { write(this, requestId) }
+        return requestId
+    }
+
+    internal fun voidJournalFill(planId: Long, fillId: Long, reason: String) = mutateJournal {
+        this.voidJournalFill(planId, fillId, reason)
+    }
+
+    internal fun saveJournalReview(planId: Long, input: TradeReviewInput) = mutateJournal(
+        afterSaved = { journalDrafts?.clearReview(planId) },
+    ) {
+        this.saveJournalReview(planId, input)
+    }
+
+    internal fun cancelJournalPlan(planId: Long) = mutateJournal { this.cancelJournalPlan(planId) }
+
+    internal fun setJournalExclusion(planId: Long, reason: String) = mutateJournal {
+        this.setJournalExclusion(planId, reason)
+    }
+
+    private fun mutateJournal(
+        afterSaved: () -> Unit = {},
+        write: suspend ServerApi.() -> Unit,
+    ) {
+        val scope = accountScope ?: return
+        val api = accountApi ?: return
+        val drafts = journalDrafts ?: return
+        if (!_journalCoach.value.canWrite) return
+        val epoch = journalEpoch
+        _journalCoach.update { it.copy(writing = true, writeError = null) }
+        journalWriteJob = scope.launch {
+            val result = serverResult { api.write() }
+            if (epoch != journalEpoch) return@launch
+            result.onSuccess {
+                afterSaved()
+                val completed = drafts.completeWrite()
+                _journalCoach.update { it.copy(writing = false, completedWrites = completed) }
+                loadJournal(requireNetwork = true, savedWrite = true)
+            }.onFailure { error ->
+                val conflict = error is ServerResponseException && error.status == 409
+                val message = when (error) {
+                    is ServerResponseException -> error.message ?: "服务器拒绝了这次保存，请核对记录。"
+                    else -> "暂时无法确认保存结果。草稿已保留，可重试。"
+                }
+                _journalCoach.update { it.copy(writing = false, writeError = message) }
+                if (conflict) loadJournal(requireNetwork = true)
+            }
+        }
     }
 
     // --- Isolated Historical Replay State (never reads/writes alerts or holdings) ---
