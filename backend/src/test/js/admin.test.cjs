@@ -4,6 +4,16 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+test('classification conflicts keep the actual error and draft without a misleading stale-ledger reload', async () => {
+  const form=draftForm('/api/v1/system/orders',[field('clientId','retry-id'),field('ledgerVersion','3'),field('reason','同一委托')]);
+  const {context,feedback,reloads}=browserScript({forms:[form],fetch:async()=>({ok:false,status:409,json:async()=>({error:'同一委托的成交方向须一致并符合交易分类'})})});
+  const button={disabled:false};
+  await context.submitAction(button,form.dataset.endpoint,'POST',{clientId:'retry-id'},undefined,form);
+  assert.equal(reloads(),0);
+  assert.match(feedback.textContent,/方向须一致/);
+  assert.equal(button.disabled,false);
+});
+
 function script() {
   const context = vm.createContext({
     document: { addEventListener() {} },

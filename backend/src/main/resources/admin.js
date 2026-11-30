@@ -4,7 +4,9 @@ function formPayload(form) {
     const body = {};
     for (const field of form.elements) {
         if (!field.name) continue;
-        if (field.name === "themes") {
+        if (field.dataset?.codec) {
+            body[field.name] = parseSystemField(field);
+        } else if (field.name === "themes") {
             body.themes ??= [];
             if (field.checked) body.themes.push(field.value);
         } else if (field.type === "checkbox") {
@@ -19,7 +21,7 @@ function formPayload(form) {
             body[field.name] = timestamp;
         } else if (field.dataset?.nullable === "true" && field.value.trim() === "") {
             body[field.name] = null;
-        } else if (field.type === "number" || field.name === "id" || field.name === "ledgerVersion") {
+        } else if (field.type === "number" || field.dataset?.numeric === "true" || field.name === "id" || field.name === "ledgerVersion") {
             body[field.name] = field.value === "" ? null : Number(field.value);
         } else {
             body[field.name] = field.value;
@@ -61,7 +63,7 @@ function journalFields(form) {
     for (const field of form.elements) {
         if (field.name) fields[field.name] = {
             value: field.value, checked: field.checked, type: field.type,
-            nullable: field.dataset?.nullable,
+            nullable: field.dataset?.nullable, codec: field.dataset?.codec, numeric: field.dataset?.numeric,
         };
     }
     return fields;
@@ -76,7 +78,7 @@ function draftMatchesSubmitted(draft) {
     if (!draft.lastPayload) return false;
     try {
         const elements = Object.entries(draft.fields).map(([name, field]) => ({
-            name, ...field, dataset: {nullable: field.nullable},
+            name, ...field, dataset: {nullable: field.nullable, codec: field.codec, numeric: field.numeric},
         }));
         const {clientId, ...body} = formPayload({elements});
         return JSON.stringify(body) === draft.lastPayload;
@@ -89,7 +91,11 @@ function draftStorageKey() {
 
 function draftKey(form) {
     const mode = form.dataset.draftMode || document.getElementById("journal-root")?.dataset.mode;
-    return mode + ":" + form.dataset.endpoint;
+    return mode + ":" + form.dataset.endpoint + (form.dataset.draftKey ? ":" + form.dataset.draftKey : "");
+}
+
+function trackedCoachEndpoint(endpoint) {
+    return typeof endpoint === "string" && ["/api/v1/journal/", "/api/v1/system/", "/api/v1/lab/"].some(prefix => endpoint.startsWith(prefix));
 }
 
 function readJournalDrafts() {
@@ -247,7 +253,7 @@ async function submitAction(button, endpoint, method, payload, next, form) {
     showFeedback("处理中…");
     try {
         persistJournalDrafts();
-        if (form?.dataset.endpoint.startsWith("/api/v1/journal/")) saveJournalDraft(form);
+        if (trackedCoachEndpoint(form?.dataset.endpoint)) saveJournalDraft(form);
         const headers = {"X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content};
         if (payload !== undefined) headers["Content-Type"] = "application/json";
         const response = await fetch(endpoint, {method, headers, body: JSON.stringify(payload)});
@@ -260,7 +266,8 @@ async function submitAction(button, endpoint, method, payload, next, form) {
         }
         if (!response.ok) {
             const message = await response.json().catch(() => ({}));
-            if (response.status === 409 && form && endpoint.endsWith("/review")) {
+            const staleLedger = /成交(?:记录|版本)已更新/.test(message.error || "");
+            if (response.status === 409 && staleLedger && form && Array.from(form.elements).some(field => field.name === "ledgerVersion")) {
                 persistJournalDrafts();
                 sessionStorage.setItem(draftStorageKey() + ":notice", "记录已有变化，已刷新最新成交。复盘草稿已保留，请重新核对后继续。");
                 navigating = true;
@@ -270,7 +277,7 @@ async function submitAction(button, endpoint, method, payload, next, form) {
             }
             throw new Error(message.error || "操作失败（" + response.status + "）");
         }
-        if (form?.dataset.endpoint.startsWith("/api/v1/journal/")) discardJournalDraft(form);
+        if (trackedCoachEndpoint(form?.dataset.endpoint)) discardJournalDraft(form);
         if (endpoint === "/api/v1/auth/logout") clearJournalDrafts();
         else persistJournalDrafts();
         navigating = true;
@@ -309,7 +316,7 @@ document.addEventListener("submit", event => {
 
 for (const eventName of ["input", "change"]) document.addEventListener(eventName, event => {
     const form = event.target.form;
-    if (!form?.dataset.endpoint?.startsWith("/api/v1/journal/")) return;
+    if (!trackedCoachEndpoint(form?.dataset.endpoint)) return;
     try { saveJournalDraft(form); } catch (error) { showFeedback(error.message); }
 });
 

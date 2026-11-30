@@ -146,6 +146,8 @@ fun Application.terminalApplication(
             marketRoutes(market)
             journalRoutes(journal)
             starterRoutes(starter ?: StarterService(journal))
+            tradingSystemRoutes(TradingSystemStore(db,journal))
+            labRoutes(LabStore(db))
         }
         get("/admin/login") {
             val token = nonce()
@@ -167,11 +169,13 @@ fun Application.terminalApplication(
             val session = call.request.cookies[sessionCookie]
             if (!account.valid(session,true)) return@get call.respondRedirect("/admin/login")
             call.adminHtml(adminPage(db,market,account,csrf(session!!),
-                call.request.queryParameters["tab"] ?: "coach", call.request.queryParameters["mode"] ?: "PAPER"))
+                call.request.queryParameters["tab"] ?: "coach", call.request.queryParameters["mode"] ?: "PAPER",
+                adminFilterDate(call.request.queryParameters["from"]),adminFilterDate(call.request.queryParameters["to"])))
         }
         get("/admin/ui.css") { call.respondText(resource("admin.css"),ContentType.Text.CSS) }
         get("/admin/ui.js") { call.respondText(resource("admin.js"),ContentType.Application.JavaScript) }
         get("/admin/starter.js") { call.respondText(resource("starter.js"),ContentType.Application.JavaScript) }
+        get("/admin/system.js") { call.respondText(resource("system.js"),ContentType.Application.JavaScript) }
         post("/admin/devices/{id}/revoke") {
             val session = call.request.cookies[sessionCookie]
             if (!account.valid(session,true) || !secretsEqual(csrf(session!!), call.request.header("X-CSRF-Token").orEmpty()))
@@ -182,6 +186,11 @@ fun Application.terminalApplication(
 }
 
 private fun resource(name: String) = Account::class.java.getResource("/" + name)!!.readText()
+private fun adminFilterDate(value: String?): Long? {
+    if(value.isNullOrBlank()) return null
+    return try { java.time.LocalDate.parse(value).atStartOfDay(java.time.ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli() }
+    catch (_: java.time.DateTimeException) { throw IllegalArgumentException("日期筛选无效") }
+}
 private suspend fun ApplicationCall.adminHtml(html: String, status: HttpStatusCode = HttpStatusCode.OK) {
     response.header(HttpHeaders.CacheControl,"no-store")
     response.header("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")

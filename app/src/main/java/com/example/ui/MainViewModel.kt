@@ -201,6 +201,8 @@ class MainViewModel(
     private var journalEpoch = 0L
     private var journalDrafts: JournalDraftStorage? = null
 
+    internal val tradingSystem = TradingSystemController(savedState)
+
     private val _starterRules = MutableStateFlow(StarterRulesUiState())
     internal val starterRules = _starterRules.asStateFlow()
     private val starterCheckGate = StarterCheckGate()
@@ -419,6 +421,8 @@ class MainViewModel(
         accountScope = CoroutineScope(
             viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[Job])
         )
+        tradingSystem.clearSavedDrafts(keepScopeId = session.scopeId)
+        attachTradingSystem()
         _serverAccount.value = ServerAccountUiState(
             checking = false, endpoint = session.endpoint, username = session.username, scopeId = session.scopeId
         )
@@ -462,6 +466,8 @@ class MainViewModel(
         journalWriteJob = null
         journalEpoch++
         journalDrafts = null
+        tradingSystem.reset()
+        tradingSystem.clearSavedDrafts()
         invalidateStarterCheck()
         clearSavedJournalDrafts()
         _journalCoach.value = JournalCoachUiState()
@@ -1125,7 +1131,15 @@ class MainViewModel(
             completedWrites = previous.completedWrites,
             confirmedJournalRequests = previous.confirmedJournalRequests,
         )
+        attachTradingSystem()
         refreshJournal()
+    }
+
+    private fun attachTradingSystem() {
+        val session = accountSession ?: return
+        val api = accountApi ?: return
+        val scope = accountScope ?: return
+        tradingSystem.attach(session.scopeId, _journalCoach.value.mode, api, scope)
     }
 
     internal fun invalidateStarterCheck() {

@@ -100,8 +100,13 @@ internal fun TradingCoachScreen(
     viewModel: MainViewModel,
     onOpenNews: () -> Unit,
 ) {
-    key(state.mode) {
-        TradingCoachModePage(state, viewModel, onOpenNews)
+    var systemOpen by rememberSaveable { mutableStateOf(false) }
+    if (systemOpen) {
+        TradingSystemScreen(viewModel, onClose = { systemOpen = false })
+    } else {
+        key(state.mode) {
+            TradingCoachModePage(state, viewModel, onOpenNews, onOpenSystem = { systemOpen = true })
+        }
     }
 }
 
@@ -110,6 +115,7 @@ private fun TradingCoachModePage(
     state: JournalCoachUiState,
     viewModel: MainViewModel,
     onOpenNews: () -> Unit,
+    onOpenSystem: () -> Unit,
 ) {
     var statsSelected by rememberSaveable { mutableStateOf(false) }
     var expandedPlanId by rememberSaveable { mutableLongStateOf(0L) }
@@ -217,6 +223,7 @@ private fun TradingCoachModePage(
                     }
                 }
             }
+            TextButton(onClick = onOpenSystem, enabled = !state.writing && editor == null) { Text("交易系统") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(state.mode == "PAPER", { viewModel.selectJournalMode("PAPER") },
                     label = { Text("模拟练习") }, enabled = !state.writing)
@@ -442,7 +449,7 @@ private fun TradingCoachModePage(
                         } else {
                             "成交记录已变化，尚未清仓。关闭对话框后可补记成交，清仓后再打开会恢复草稿。"
                         }, color = MaterialTheme.colorScheme.error)
-                        Text("剩余 ${currentPlan.remainingShares} 股 · 净盈亏 ${moneyOrUnknown(currentPlan.netPnl)}")
+                        Text("剩余 ${currentPlan.remainingShares} 股")
                         currentPlan.fills.forEach { fill ->
                             Text("${fillSummary(fill)} · 计账费用 ${feeLabel(fill.effectiveFees)}",
                                 style = MaterialTheme.typography.bodySmall)
@@ -594,6 +601,7 @@ private fun CoachPlanCard(
     onEdit: (CoachEditor, JournalFill?) -> Unit,
 ) {
     val planInput = plan.input
+    var revealResults by rememberSaveable(plan.id, plan.ledgerVersion, expanded) { mutableStateOf(false) }
     val status = when (plan.status) {
         "PLANNED" -> "待执行"
         "OPEN" -> "进行中"
@@ -624,10 +632,6 @@ private fun CoachPlanCard(
                 HorizontalDivider()
                 Text("成交与更正", style = MaterialTheme.typography.titleSmall)
                 Text("剩余 ${plan.remainingShares} 股")
-                if (plan.status == "CLOSED") {
-                    Text("净盈亏 ${moneyOrUnknown(plan.netPnl)}")
-                    plan.rMultiple?.let { Text("R 倍数 $it · 相对于原计划风险") }
-                }
                 plan.observations.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 val latest = plan.fills.filter { it.voidedAt == null }.maxByOrNull { it.id }
                 if (plan.fills.isEmpty()) Text("暂无成交")
@@ -668,6 +672,15 @@ private fun CoachPlanCard(
                     }
                     TextButton(onClick = { onEdit(CoachEditor.REVIEW, null) }, enabled = canWrite) {
                         Text(if (plan.review == null) "填写复盘" else "编辑复盘")
+                    }
+                    if (plan.review?.input?.ledgerVersion == plan.ledgerVersion) {
+                        TextButton(onClick = { revealResults = !revealResults }) {
+                            Text(if (revealResults) "隐藏交易结果" else "查看交易结果")
+                        }
+                        if (revealResults) {
+                            Text("净盈亏 ${moneyOrUnknown(plan.netPnl)}", color = systemResultColor(plan.netPnl))
+                            plan.rMultiple?.let { Text("R 倍数 $it · 相对于原计划风险") }
+                        }
                     }
                 }
                 if (plan.status != "CANCELLED") {

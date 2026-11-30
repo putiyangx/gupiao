@@ -8,6 +8,8 @@ import com.example.domain.journal.TradeFeeInput
 import com.example.domain.journal.TradeFillInput
 import com.example.domain.journal.TradePlanInput
 import com.example.domain.journal.TradeReviewInput
+import com.example.domain.lab.LabRun
+import com.example.domain.lab.LabSnapshot
 import com.example.domain.model.KlineBar
 import com.example.domain.model.KlinePeriod
 import com.example.domain.model.MinutePoint
@@ -21,6 +23,7 @@ import com.example.domain.premarket.MacroTheme
 import com.example.domain.premarket.PremarketBriefingSnapshot
 import com.example.domain.starter.StarterAssessment
 import com.example.domain.starter.StarterCheckInput
+import com.example.domain.system.TradingSystemSnapshot
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.Types
 import kotlinx.coroutines.CancellationException
@@ -95,6 +98,30 @@ internal class ServerApi(
 
     suspend fun getJournal(mode: String, allowDeviceCache: Boolean = true): ServerRead<JournalSnapshot> =
         get("journal", journalAdapter, mapOf("mode" to mode), allowDeviceCache = allowDeviceCache)
+
+    suspend fun getTradingSystem(mode: String, from: Long?, to: Long?): TradingSystemSnapshot =
+        get(
+            "system", tradingSystemAdapter,
+            mapOf("mode" to mode, "from" to from?.toString(), "to" to to?.toString()),
+            cacheable = false,
+        ).requireCurrent()
+
+    suspend fun getTradingLab(): LabSnapshot =
+        get("lab", labAdapter, cacheable = false).requireCurrent()
+
+    suspend fun runTradingLab(json: String): LabRun {
+        val response = request("POST", url("lab/run"), jsonBody = json).requireCurrent()
+        return withContext(Dispatchers.IO) { labRunAdapter.read(response) }
+    }
+
+    suspend fun saveTradingSystem(record: String, json: String) {
+        request("POST", url("system/$record"), jsonBody = json).requireCurrent()
+    }
+
+    private fun <T> ServerRead<T>.requireCurrent(): T {
+        if (isStale || fromDeviceCache) throw IOException("交易系统需要当前服务器数据，请刷新。")
+        return value
+    }
 
     suspend fun checkStarterRules(input: StarterCheckInput): StarterAssessment {
         val response = request("POST", url("starter/check"), jsonBody = starterInputAdapter.toJson(input))
@@ -284,6 +311,9 @@ internal class ServerApi(
         private val errorAdapter = serverMoshi.adapter(ErrorResponse::class.java)
         private val stateAdapter = serverMoshi.adapter(AccountSnapshot::class.java)
         private val journalAdapter = serverMoshi.adapter(JournalSnapshot::class.java)
+        private val tradingSystemAdapter = serverMoshi.adapter(TradingSystemSnapshot::class.java)
+        private val labAdapter = serverMoshi.adapter(LabSnapshot::class.java)
+        private val labRunAdapter = serverMoshi.adapter(LabRun::class.java)
         private val starterInputAdapter = serverMoshi.adapter(StarterCheckInput::class.java)
         private val starterAssessmentAdapter = serverMoshi.adapter(StarterAssessment::class.java)
         private val inboxAdapter = serverMoshi.adapter(InboxPage::class.java)

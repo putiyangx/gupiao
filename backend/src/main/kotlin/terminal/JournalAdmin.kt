@@ -44,7 +44,8 @@ internal fun journalPage(snapshot: JournalSnapshot, watchlist: List<WatchlistEnt
     val heading = """<section class="coach-intro"><p class="eyebrow">我的交易练习与记录</p>
         <h2>先写清楚，再做决定。</h2><p>把买入理由、承担的风险和实际执行留下来。每次复盘只调整一条规则。</p>
         <div class="mode-switch" aria-label="记录模式">$modeLinks</div>
-        <p class="coach-note">当前：<strong>$modeName</strong>。两种模式分别统计；这里记录的是交易事实，不会向券商下单。</p></section>"""
+        <p class="coach-note">当前：<strong>$modeName</strong>。两种模式分别统计；这里记录的是交易事实，不会向券商下单。</p>
+        <p><a href="/admin?tab=system&amp;mode=$mode">打开交易系统：研究、组合风险、规则验证与对照实验</a></p></section>"""
     val s = snapshot.stats
     val planned = snapshot.plans.count { it.status == "PLANNED" }
     val open = snapshot.plans.count { it.status == "OPEN" }
@@ -144,7 +145,7 @@ private fun journalPlanCard(plan: JournalPlan): String {
         val options = adherenceLabels.entries.joinToString("") { (key, label) ->
             "<option value=\"$key\" ${if (key == (r?.followedPlan ?: "UNSURE")) "selected" else ""}>$label</option>"
         }
-        outcome + existing + jdetails(if (r == null) "完成这次复盘" else "更新这次复盘", jform("$path/review",
+        existing + (if(r==null) "<p class=\"coach-note\">先依据原计划和当时的信息完成过程复盘，保存后再展开本笔净结果。遵守计划不等于策略已经有效。</p>" else jdetails("查看本次净结果",outcome)) + jdetails(if (r == null) "完成这次复盘" else "更新这次复盘", jform("$path/review",
             jhidden("ledgerVersion", plan.ledgerVersion) +
                 "<label class=\"wide\">这次有没有按原计划执行？<select name=\"followedPlan\">$options</select></label>" +
                 jtext("lesson", "这次学到了什么？", r?.lesson.orEmpty(), hint = "把结果和执行分开：赚钱也可能没按计划，亏损也可能执行正确。") +

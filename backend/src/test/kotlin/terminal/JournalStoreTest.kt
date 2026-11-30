@@ -310,7 +310,7 @@ class JournalStoreTest {
                 1, System.currentTimeMillis() + 600_000)
         }
         Store(path).use { migrated ->
-            assertEquals(2, migrated.read { it.query("PRAGMA user_version") { row -> row.getInt(1) }.single() })
+            assertEquals(3, migrated.read { it.query("PRAGMA user_version") { row -> row.getInt(1) }.single() })
             assertEquals(17, migrated.holdings().single().shares)
             assertEquals("旧消息", migrated.messages(null).items.single().title)
             val account = Account(migrated, "unused") { error("迁移必须保留旧凭据") }
