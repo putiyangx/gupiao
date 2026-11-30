@@ -71,11 +71,35 @@ class Store(path: Path) : AutoCloseable {
         }
         write { c ->
             val version = c.query("PRAGMA user_version") { it.getInt(1) }.single()
-            require(version in 0..1) { "数据库版本高于当前服务支持的版本" }
+            require(version in 0..3) { "数据库版本高于当前服务支持的版本" }
             if (version == 0) {
                 val ddl = Store::class.java.getResource("/schema.sql")!!.readText()
                 ddl.split(';').map(String::trim).filter(String::isNotEmpty).forEach { c.execute(it) }
-                c.execute("PRAGMA user_version=1")
+            }
+            if (version <= 1) c.migrateJournal()
+            if (version <= 2) {
+                c.execute("""
+                    CREATE TABLE trading_system_records (
+                        id INTEGER PRIMARY KEY,
+                        client_id TEXT NOT NULL UNIQUE,
+                        kind TEXT NOT NULL,
+                        mode TEXT CHECK(mode IN ('PAPER','LIVE')),
+                        input_json TEXT NOT NULL,
+                        recorded_at INTEGER NOT NULL,
+                        CHECK((kind = 'RULE' AND mode IS NULL) OR (kind <> 'RULE' AND mode IS NOT NULL))
+                    )
+                """.trimIndent())
+                c.execute("CREATE INDEX trading_system_records_mode_kind ON trading_system_records(mode,kind,id)")
+                c.execute("""
+                    CREATE TABLE IF NOT EXISTS lab_runs (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        client_id TEXT NOT NULL UNIQUE,
+                        created_at INTEGER NOT NULL,
+                        input_json TEXT NOT NULL,
+                        snapshot_json TEXT NOT NULL
+                    )
+                """.trimIndent())
+                c.execute("PRAGMA user_version=3")
             }
         }
     }
@@ -242,4 +266,4 @@ class Store(path: Path) : AutoCloseable {
     fun markReadThrough(id: Long) = write { it.execute("UPDATE messages SET readAt=? WHERE id<=? AND readAt IS NULL",System.currentTimeMillis(),id) }
 }
 
-private fun Connection.lastId() = query("SELECT last_insert_rowid()") { it.getLong(1) }.single()
+internal fun Connection.lastId() = query("SELECT last_insert_rowid()") { it.getLong(1) }.single()

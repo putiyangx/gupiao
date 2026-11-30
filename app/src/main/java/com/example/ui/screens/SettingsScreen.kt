@@ -27,14 +27,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.UserPreferences
 import com.example.domain.model.AShareSessionStatus
 import com.example.ui.components.ChangePctPill
 import com.example.ui.components.DisclaimerFooter
-import com.example.ui.components.FirebaseAiNoticeBanner
+import com.example.ui.components.RuleObservationNoticeBanner
 import com.example.ui.theme.CyanSignal
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianBg
@@ -271,9 +269,9 @@ fun SettingsScreen(
             }
         }
 
-        // AI & Data Source Note
+        // Rule observation and data sources
         item {
-            FirebaseAiNoticeBanner(text = stringResource(R.string.firebase_ai_notice))
+            RuleObservationNoticeBanner()
         }
 
         item {

@@ -47,12 +47,72 @@ button.primary { padding: 8px 17px; min-height: 38px; border: 0; border-radius: 
 details[open] { min-width: 190px; }
 details form { padding: 9px; }
 #feedback { background: #fff2cb; padding: 10px 16px; border-radius: 6px; }
+.coach-review-conflict { background: #fff2cb; border: 1px solid #d5b64a; padding: 12px; border-radius: 8px; }
 .login { max-width: 380px; margin: min(15vh, 120px) auto 24px; padding: 32px; }
 .login .brand { margin-bottom: 26px; }
 .login h1 { font-size: 25px; }
 .login form { display: grid; gap: 12px; }
 .error { color: #982e22; margin: 0; }
 :focus-visible { outline: 2px solid #15775a; outline-offset: 2px; }
+.coach-intro { background: #e1eee6; border-radius: 12px; padding: 24px; margin-bottom: 20px; }
+.coach-intro h2 { font-size: clamp(23px, 3vw, 30px); margin-bottom: 10px; }
+.eyebrow { margin: 0 0 10px; color: #416455; font-size: 12px; letter-spacing: .1em; }
+.coach-note { color: #52685f; font-size: 13px; line-height: 1.7; }
+.mode-switch { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 8px; }
+.mode-pill { border: 1px solid #8aa997; border-radius: 20px; padding: 8px 18px; text-decoration: none; color: #315345; }
+.mode-pill[aria-current] { color: white; background: #006646; border-color: #006646; }
+.coach-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; padding: 12px 0; }
+.coach-form label { min-width: 0; line-height: 1.6; }
+.coach-form input, .coach-form textarea, .coach-form select { width: 100%; min-width: 0; }
+.coach-form textarea { resize: vertical; font: inherit; color: inherit; padding: 10px; border: 1px solid #b8cac1; border-radius: 5px; }
+.coach-form .wide { grid-column: 1 / -1; }
+.coach-form .primary { min-height: 44px; }
+.coach-details { margin: 12px 0; border-top: 1px solid #e4ebe7; padding-top: 8px; }
+.coach-details summary { padding: 8px 0; font-weight: 600; }
+.coach-plan { border: 1px solid var(--line); border-radius: 8px; margin: 12px 0; overflow-wrap: anywhere; }
+.coach-plan-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px; background: #f4f8f5; }
+.coach-plan-heading strong { font-size: 17px; }
+.coach-plan-body { padding: 4px 18px 18px; line-height: 1.7; }
+.coach-badge { display: inline-block; font-size: 11px; padding: 3px 7px; border-radius: 4px; background: #dcece1; color: #305b43; margin: 2px; }
+.coach-badge.caution { background: #f7ebcf; color: #75591b; }
+.coach-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.coach-facts dt { font-size: 12px; color: #65766f; }
+.coach-facts dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.coach-result { border-left: 3px solid #66967c; background: #f1f6f2; padding: 12px; }
+.user-prose { white-space: pre-wrap; }
+.coach-stats .compact-number { font-size: clamp(18px, 2vw, 28px); overflow-wrap: anywhere; }
+.coach-plan h3 { font-size: 15px; margin: 20px 0 10px; }
+.starter-panel { border-top: 3px solid #568875; line-height: 1.7; }
+.starter-version { background: #eff5ef; padding: 12px 15px; border-radius: 6px; font-weight: 600; }
+.starter-version small { font-weight: 400; }
+.starter-rule-list { padding-left: 22px; }
+.starter-rule-list li { margin: 16px 0; }
+.starter-rule-list p { margin: 5px 0; }
+.starter-sources { font-size: 12px; overflow-wrap: anywhere; }
+.starter-sources a { color: #006646; }
+.starter-confirmations .check { align-items: start; gap: 10px; padding-block: 9px; }
+.starter-confirmations input[type=checkbox] { width: 18px; height: 18px; min-width: 18px; margin: 3px 0 0; }
+.starter-result { border-top: 1px solid var(--line); padding-top: 16px; overflow-wrap: anywhere; }
+.starter-checks { padding: 0; list-style: none; }
+.starter-checks li { display: grid; grid-template-columns: 60px minmax(0,1fr); gap: 12px; padding: 12px 0; border-bottom: 1px solid #e4ebe7; }
+.starter-checks p { margin: 3px 0 0; color: #52685f; font-size: 13px; }
+.starter-check-state { font-size: 12px; align-self: start; padding: 3px 5px; text-align: center; border-radius: 4px; background: #edf0ee; }
+.state-pass { background: #e0efe5; color: #25573f; }
+.state-fail { background: #f7e7e2; color: #813d2d; }
+.state-unknown { background: #f7edcf; color: #735b20; }
+.starter-sizing, .starter-exit { background: #f6f9f7; border: 1px solid var(--line); border-radius: 8px; padding: 15px; margin: 16px 0; }
+.starter-result h3 { font-size: 16px; }
+.system-links { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 22px; }
+.system-links a, .system-section a { color: #006646; }
+.system-section { line-height: 1.7; scroll-margin-top: 16px; overflow-wrap: anywhere; }
+.system-section h4 { margin: 22px 0 8px; }
+.system-section .check { align-items: flex-start; gap: 10px; }
+.system-section .check input[type=checkbox] { width: 18px; height: 18px; min-width: 18px; margin-top: 4px; }
+.system-section .scroll { max-width: 100%; }
+.system-section .scroll table { min-width: 600px; }
+.system-record { border-left: 3px solid #bad4c4; padding: 10px 16px; margin: 16px 0; background: #f5f8f6; }
+.system-record p { margin: 7px 0; }
+.system-section code { overflow-wrap: anywhere; white-space: normal; }
 @media (max-width: 800px) {
     .layout { display: block; }
     nav { display: flex; overflow-x: auto; padding: 10px; border-bottom: 1px solid var(--line); }
@@ -60,4 +120,10 @@ details form { padding: 9px; }
     main { padding-top: 20px; }
     .stats { grid-template-columns: repeat(2, 1fr); }
     .login { margin-inline: auto; width: calc(100% - 30px); }
+}
+@media (max-width: 600px) {
+    .coach-form, .coach-facts { grid-template-columns: minmax(0, 1fr); }
+    .coach-intro { padding: 18px; }
+    .coach-plan-body { padding-inline: 12px; }
+    .coach-stats > div { padding: 13px; }
 }

@@ -28,6 +28,8 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 
+internal data class StrictDailyKlines(val name: String, val bars: List<KlineBar>)
+
 class AShareMarketApi(private val reportUnavailable: Boolean = false) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -351,6 +353,27 @@ class AShareMarketApi(private val reportUnavailable: Boolean = false) {
                 val arr = json.optJSONObject("data")?.optJSONArray("klines")
                     ?: throw IllegalStateException("东方财富日K无 klines 字段 ($secid)")
                 parseEastmoneyKlines(arr)
+            }
+        }
+
+    internal suspend fun fetchStrictDailyKline(symbol: String, adjusted: Boolean, count: Int = 260): StrictDailyKlines =
+        withContext(Dispatchers.IO) {
+            val secid = AShareMarket.toEastmoneySecid(symbol)
+            val fqt = if (adjusted) 1 else 0
+            val url = "https://push2his.eastmoney.com/api/qt/stock/kline/get" +
+                "?secid=$secid&ut=fa5fd1943c7b386f172d6893dbfba10b" +
+                "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61" +
+                "&klt=101&fqt=$fqt&lmt=$count&end=20500101"
+            val request = Request.Builder().url(url)
+                .header("Referer", "https://quote.eastmoney.com/")
+                .header("User-Agent", USER_AGENT)
+                .build()
+            val call = client.newCall(request)
+            call.timeout().timeout(5, TimeUnit.SECONDS)
+            call.execute().use { response ->
+                check(response.isSuccessful) { "东方财富日K接口请求失败 HTTP ${response.code} ($secid)" }
+                val data = JSONObject(response.body?.string().orEmpty()).getJSONObject("data")
+                parseStrictEastmoneyDailyKlines(data, secid)
             }
         }
 
@@ -721,4 +744,23 @@ class AShareMarketApi(private val reportUnavailable: Boolean = false) {
             "sh000688"  // 科创50
         )
     }
+}
+
+internal fun parseStrictEastmoneyDailyKlines(data: JSONObject, secid: String): StrictDailyKlines {
+    val name = data.getString("name").trim()
+    check(data.getString("code") == secid.substringAfter('.') &&
+        data.getInt("market").toString() == secid.substringBefore('.') &&
+        name.isNotBlank() && name.length <= 160) { "东方财富日K的证券身份无法核对 ($secid)" }
+    val rows = data.getJSONArray("klines")
+    check(rows.length() > 0) { "东方财富缺少日K ($secid)" }
+    val bars = List(rows.length()) { i ->
+        val parts = rows.getString(i).split(',')
+        check(parts.size == 11) { "东方财富日K字段不完整 ($secid)" }
+        KlineBar(
+            date = parts[0], open = parts[1].toDouble(), close = parts[2].toDouble(),
+            high = parts[3].toDouble(), low = parts[4].toDouble(), volume = parts[5].toDouble(),
+            turnover = parts[6].toDouble(), changePct = parts[8].toDouble(),
+        )
+    }
+    return StrictDailyKlines(name, bars)
 }

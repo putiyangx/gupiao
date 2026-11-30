@@ -3,6 +3,13 @@ package com.example.data.server
 import com.example.data.local.AlertRuleEntity
 import com.example.data.local.HoldingEntity
 import com.example.data.local.WatchlistEntity
+import com.example.domain.journal.JournalSnapshot
+import com.example.domain.journal.TradeFeeInput
+import com.example.domain.journal.TradeFillInput
+import com.example.domain.journal.TradePlanInput
+import com.example.domain.journal.TradeReviewInput
+import com.example.domain.lab.LabRun
+import com.example.domain.lab.LabSnapshot
 import com.example.domain.model.KlineBar
 import com.example.domain.model.KlinePeriod
 import com.example.domain.model.MinutePoint
@@ -14,6 +21,9 @@ import com.example.domain.model.StockSearchResult
 import com.example.domain.premarket.IndustryCatalogItem
 import com.example.domain.premarket.MacroTheme
 import com.example.domain.premarket.PremarketBriefingSnapshot
+import com.example.domain.starter.StarterAssessment
+import com.example.domain.starter.StarterCheckInput
+import com.example.domain.system.TradingSystemSnapshot
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.Types
 import kotlinx.coroutines.CancellationException
@@ -86,6 +96,60 @@ internal class ServerApi(
 
     suspend fun sendTestMessage() = write("POST", "messages/test")
 
+    suspend fun getJournal(mode: String, allowDeviceCache: Boolean = true): ServerRead<JournalSnapshot> =
+        get("journal", journalAdapter, mapOf("mode" to mode), allowDeviceCache = allowDeviceCache)
+
+    suspend fun getTradingSystem(mode: String, from: Long?, to: Long?): TradingSystemSnapshot =
+        get(
+            "system", tradingSystemAdapter,
+            mapOf("mode" to mode, "from" to from?.toString(), "to" to to?.toString()),
+            cacheable = false,
+        ).requireCurrent()
+
+    suspend fun getTradingLab(): LabSnapshot =
+        get("lab", labAdapter, cacheable = false).requireCurrent()
+
+    suspend fun runTradingLab(json: String): LabRun {
+        val response = request("POST", url("lab/run"), jsonBody = json).requireCurrent()
+        return withContext(Dispatchers.IO) { labRunAdapter.read(response) }
+    }
+
+    suspend fun saveTradingSystem(record: String, json: String) {
+        request("POST", url("system/$record"), jsonBody = json).requireCurrent()
+    }
+
+    private fun <T> ServerRead<T>.requireCurrent(): T {
+        if (isStale || fromDeviceCache) throw IOException("交易系统需要当前服务器数据，请刷新。")
+        return value
+    }
+
+    suspend fun checkStarterRules(input: StarterCheckInput): StarterAssessment {
+        val response = request("POST", url("starter/check"), jsonBody = starterInputAdapter.toJson(input))
+        if (response.isStale) throw IOException("规则检查需要当前网络数据，请重试。")
+        return withContext(Dispatchers.IO) { starterAssessmentAdapter.read(response.value) }
+    }
+
+    suspend fun createJournalPlan(input: TradePlanInput) =
+        writeJournal("journal/plans", input)
+
+    suspend fun addJournalFill(planId: Long, input: TradeFillInput) =
+        writeJournal("journal/plans/$planId/fills", input)
+
+    suspend fun voidJournalFill(planId: Long, fillId: Long, reason: String) =
+        write("POST", "journal/plans/$planId/fills/$fillId/void", mapOf("reason" to reason))
+
+    suspend fun setJournalFees(planId: Long, fillId: Long, input: TradeFeeInput) =
+        writeJournal("journal/plans/$planId/fills/$fillId/fees", input)
+
+    suspend fun saveJournalReview(planId: Long, input: TradeReviewInput) =
+        writeJournal("journal/plans/$planId/review", input)
+
+    suspend fun cancelJournalPlan(planId: Long) =
+        write("POST", "journal/plans/$planId/cancel")
+
+    suspend fun setJournalExclusion(planId: Long, reason: String) =
+        write("POST", "journal/plans/$planId/exclusion", mapOf("reason" to reason))
+
     suspend fun fetchCoreIndices() = marketRead("market/indices", stocksAdapter)
 
     suspend fun fetchBatchQuotes(symbols: List<String>) =
@@ -145,13 +209,14 @@ internal class ServerApi(
         adapter: JsonAdapter<T>,
         query: Map<String, String?> = emptyMap(),
         cacheable: Boolean = true,
+        allowDeviceCache: Boolean = cacheable,
     ): ServerRead<T> {
         val target = url(path, query)
         return try {
             decodeAndCache(target, request("GET", target), adapter, cacheable)
         } catch (error: IOException) {
             if (error is ServerResponseException && error.status < 500 && error.status != 429) throw error
-            if (cacheable) readCached(target, adapter)?.let { return it }
+            if (allowDeviceCache) readCached(target, adapter)?.let { return it }
             throw error
         }
     }
@@ -188,6 +253,10 @@ internal class ServerApi(
         request(method, url(path, query), body)
     }
 
+    private suspend inline fun <reified T> writeJournal(path: String, input: T) {
+        request("POST", url(path), jsonBody = encodeJournalRequest(input))
+    }
+
     private fun url(path: String, query: Map<String, String?> = emptyMap()): HttpUrl =
         endpoint.newBuilder().addPathSegments("api/v1")
             .apply {
@@ -201,8 +270,10 @@ internal class ServerApi(
         method: String,
         target: HttpUrl,
         body: Map<String, Any?>? = null,
+        jsonBody: String? = null,
     ): ServerRead<String> {
         val encoded = when {
+            jsonBody != null -> jsonBody.toRequestBody(JSON)
             body != null -> objectAdapter.toJson(body).toRequestBody(JSON)
             method == "POST" || method == "PATCH" -> "{}".toRequestBody(JSON)
             else -> null
@@ -239,6 +310,12 @@ internal class ServerApi(
         private val loginAdapter = serverMoshi.adapter(LoginResponse::class.java)
         private val errorAdapter = serverMoshi.adapter(ErrorResponse::class.java)
         private val stateAdapter = serverMoshi.adapter(AccountSnapshot::class.java)
+        private val journalAdapter = serverMoshi.adapter(JournalSnapshot::class.java)
+        private val tradingSystemAdapter = serverMoshi.adapter(TradingSystemSnapshot::class.java)
+        private val labAdapter = serverMoshi.adapter(LabSnapshot::class.java)
+        private val labRunAdapter = serverMoshi.adapter(LabRun::class.java)
+        private val starterInputAdapter = serverMoshi.adapter(StarterCheckInput::class.java)
+        private val starterAssessmentAdapter = serverMoshi.adapter(StarterAssessment::class.java)
         private val inboxAdapter = serverMoshi.adapter(InboxPage::class.java)
         private val stocksAdapter = listAdapter<StockQuote>()
         private val quotesAdapter = serverMoshi.adapter<Map<String, StockQuote>>(
@@ -262,6 +339,9 @@ internal class ServerApi(
 
         private inline fun <reified T> listAdapter(): JsonAdapter<List<T>> =
             serverMoshi.adapter(Types.newParameterizedType(List::class.java, T::class.java))
+
+        internal inline fun <reified T> encodeJournalRequest(input: T): String =
+            serverMoshi.adapter(T::class.java).serializeNulls().toJson(input)
 
         private inline fun <reified T> entityBody(value: T): Map<String, Any?> {
             @Suppress("UNCHECKED_CAST")
